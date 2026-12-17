@@ -116,8 +116,15 @@ static uint32_t readSettingsKey() {
 }
 
 static void setPhase(WifiPhase newPhase) {
+    bool online = newPhase == WIFI_ONLINE, wasOnline = phase == WIFI_ONLINE;
     phase = newPhase;
     phaseAt = millis();
+    // Сила сигнала в сводке обновляется раз в минуту, первый раз - сразу после включения, когда сети ещё нет.
+    // При подключении и потере связи обновляем сразу, иначе страница до минуты пишет «не подключена»
+    if (online != wasOnline) {
+        jsonWriteInt(errorsHeapJson, F("rssi"), RSSIquality());
+        sendStringToWs("errors", errorsHeapJson, -1);
+    }
 }
 
 static void setPasser(int state) {
