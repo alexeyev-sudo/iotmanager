@@ -573,11 +573,10 @@ function hover(o, e) {
 function tile(b, w) {
   const id = last(w.topic), k = kind(w);
   const o = { b, id, w, k, ids: [], e: h("div.tl"), lb: h("span.lb", { text: w.descr || id, title: w.descr || id }), why: h("p.why", { hidden: true }) };
-  /* строка: слева название (и имя чужой платы), справа значение или управление; график и шкалы - на всю ширину */
+  /* строка: слева название, справа значение или управление; график и шкалы - на всю ширину */
   o.th = h("div.th", null, o.lb);
   o.x = h("div.tx");
   o.e.append(o.th);
-  if (!b.own) o.e.classList.add("ob"), o.e.append(o.bn = h("div.bn", { title: "Элемент платы " + b.name + " (" + b.ip + ")" }));  // чья это плата
   o.e.append(o.x, o.why);
   MAKE[k](o, w);
   [id].concat(o.ids).forEach(i => (byId[key(b, i)] = byId[key(b, i)] || []).push(o));
@@ -648,7 +647,7 @@ function online() {
     o.e.classList.toggle("off", !on);
     (o.ctl || []).forEach(c => { c.disabled = !on; });
     if (o.k == "chart") dayShow(o);
-    if (o.bn) o.bn.textContent = o.b.name + (on ? "" : " · " + stText(o.b));
+    if (!o.b.own) o.lb.title = (o.w.descr || o.id) + "\nПлата " + o.b.name + " (" + o.b.ip + ")" + (on ? "" : " — " + stText(o.b));  // чья это плата: только в подсказке
   });
   const on = IOT.isOpen(), m = $("#ctm");
   m.hidden = on && !OWN.msg;
