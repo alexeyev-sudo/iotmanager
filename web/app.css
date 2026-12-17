@@ -97,6 +97,7 @@ details[open]>summary svg{transform:rotate(180deg)}
 .st:before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--ok)}
 .dirty .st{color:var(--wa)}.dirty .st:before{background:var(--wa)}
 .bad-n,.btn.lnk.bad-n{color:var(--er)}
+.wa-n{color:var(--wa)}
 /* сообщения и окна */
 #note{position:fixed;left:50%;bottom:70px;transform:translateX(-50%);z-index:60;max-width:min(560px,94vw);display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:8px;background:var(--card);border:1px solid var(--ln);border-left:5px solid var(--ac);box-shadow:0 8px 24px rgba(0,0,0,.18)}
 #note.ok{border-left-color:var(--ok)}#note.er{border-left-color:var(--er)}

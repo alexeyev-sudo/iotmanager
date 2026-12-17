@@ -168,6 +168,20 @@ def device_image(files, fs_size):
 # ---------------------------------------------------------------------------
 # Файлы
 # ---------------------------------------------------------------------------
+def flash_text(info):
+    """Память flash по сведениям прошивки: fchip - на микросхеме (только ESP8266), fbuild - на сколько рассчитана сборка.
+    Прошивки до этой версии их не присылают"""
+    def mb(n):
+        return "%g МБ" % round(n / 1048576, 1) if n >= 1048576 else "%d КБ" % (n // 1024)
+    try:
+        chip, build = int(info.get("fchip", 0)), int(info.get("fbuild", 0))
+    except (TypeError, ValueError):
+        return ""
+    if not chip or not build or chip == build:
+        return mb(chip or build) if chip or build else ""
+    return "%s, сборка %s" % (mb(chip), mb(build))
+
+
 def load_json(data):
     try:
         value = json.loads(data.decode("utf-8-sig"))
@@ -321,6 +335,7 @@ class Device:
         self.board = self.name = self.version = self.build = self.id = ""
         self.info = None      # есть только у новой прошивки: сведения со страницы /update
         self.wifi = self.heap = ""
+        self.flash = ""       # память flash: на микросхеме и, если отличается, на сколько рассчитана прошивка
         self.sizes = {}       # файлы устройства и их размеры, у новой прошивки: так видно, что интерфейс устарел
         self.pc = ""          # адрес этого компьютера, каким его видит устройство
         self.realm = ""       # чем устройство представилось, когда попросило пароль
@@ -364,6 +379,7 @@ class Device:
             self.info = info
             self.board, self.id, self.version, self.build = info["board"], info.get("id", ""), str(info["ver"]), info.get("build", "")
             self.heap = "%.1f кБ" % (info.get("heap", 0) / 1024)
+            self.flash = flash_text(info)
             try:
                 self.name = load_json(self.ask("GET", "/settings.json")[1]).get("name", "")
             except (OSError, http.client.HTTPException):
@@ -376,6 +392,7 @@ class Device:
         self.board, self.version, self.build = errors.get("bn", ""), str(errors.get("bver", "")), errors.get("bt", "")
         self.heap, self.wifi = str(errors.get("heap", "")).replace("kB", " кБ").replace("  ", " "), str(errors.get("rssi", ""))
         self.wifi = WIFI.get(self.wifi, self.wifi)
+        self.flash = flash_text(errors)
         self.name, self.id = settings.get("name", ""), settings.get("id", "")
         return True
 
@@ -921,7 +938,8 @@ class Update:
     def run(self):
         device = self.device
         asked = device.login  # пароль, который спросила прежняя прошивка. None - не спрашивала
-        say("\n=== %s «%s», %s, прошивка %s %s" % (device.ip, device.name, device.board, device.version, device.build and "от " + device.build))
+        say("\n=== %s «%s», %s, прошивка %s %s" % (device.ip, device.name, device.board, device.version, device.build and "от " + device.build) +
+            (", память flash " + device.flash if device.flash else ""))
         resumed = self.unfinished() if self.resumed is None else self.resumed
         if resumed:
             say("  Прошлое обновление не закончено, продолжаю. Файлы сверяю с копией, сделанной перед ним")
@@ -1095,12 +1113,12 @@ def plan(device, args):
 
 
 def table(devices, args):
-    rows = [("IP", "Имя", "Плата", "Прошивка", "Wi-Fi", "Память", "Что делать")]
+    rows = [("IP", "Имя", "Плата", "Прошивка", "Wi-Fi", "Память", "Flash", "Что делать")]
     for d in devices:
         if d.board:
-            rows.append((d.ip, d.name, d.board, (d.version + " от " + d.build) if d.build else d.version, d.wifi, d.heap, plan(d, args)[1]))
+            rows.append((d.ip, d.name, d.board, (d.version + " от " + d.build) if d.build else d.version, d.wifi, d.heap, d.flash, plan(d, args)[1]))
         else:
-            rows.append((d.ip, "?", "?", "?", "", "", d.name))
+            rows.append((d.ip, "?", "?", "?", "", "", "", d.name))
     widths = [max(len(str(r[i])) for r in rows) for i in range(len(rows[0]))]
     for row in rows:
         say("  ".join(str(c).ljust(w) for c, w in zip(row, widths)).rstrip())
@@ -1111,7 +1129,7 @@ def table(devices, args):
 # ---------------------------------------------------------------------------
 TITLE = "Обновление устройств IoT Manager"
 COLUMNS = (("check", "☐", 4), ("name", "Имя", 22), ("ip", "Адрес", 15), ("board", "Плата", 15), ("version", "Прошивка", 27),
-           ("wifi", "Wi-Fi", 15), ("heap", "Память", 11), ("state", "Состояние", 36))  # ширина в символах
+           ("wifi", "Wi-Fi", 15), ("heap", "Память", 11), ("flash", "Flash", 17), ("state", "Состояние", 36))  # ширина в символах
 COLOURS = {"good": "#1a7f37", "bad": "#c62828", "wait": "#a65f00", "busy": "#1565c0", "off": "#808080"}
 NOTES = {"обновлено": "good", "обновление не закончено": "wait", "можно обновить": "", "можно обновить интерфейс": ""}  # состояния из plan(), остальные серые
 KEYS = {65: "<<SelectAll>>", 67: "<<Copy>>", 86: "<<Paste>>", 88: "<<Cut>>"}  # клавиши A, C, V, X
@@ -1323,8 +1341,9 @@ class Window:
         can, note = plan(device, self.args) if device.board else (False, "нужен пароль: щёлкните дважды")
         self.ready = self.ready | {row} if can else self.ready - {row}
         self.checked &= self.ready
-        for key, value in zip(("name", "ip", "board", "version", "wifi", "heap"), (
-                device.name if device.board else "?", device.ip, device.board, device.version + (" от " + device.build if device.build else ""), device.wifi, device.heap)):
+        for key, value in zip(("name", "ip", "board", "version", "wifi", "heap", "flash"), (
+                device.name if device.board else "?", device.ip, device.board, device.version + (" от " + device.build if device.build else ""), device.wifi, device.heap,
+                device.flash)):
             self.table.set(row, key, value)
         self.mark(device, note, "wait" if not device.board else NOTES.get(note, "off"))
         for number, other in enumerate(sorted(self.devices, key=lambda r: socket.inet_aton(self.devices[r].ip))):

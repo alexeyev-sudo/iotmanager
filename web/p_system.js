@@ -259,25 +259,38 @@ function upd2(e) {
 
 /* ---------- сведения о плате (errors, приходят раз в минуту) ---------- */
 const ROWS = [
-  ["bn", "Плата"], ["bver", "Прошивка"], ["bt", "Собрана"], ["wver", "Веб-интерфейс"],
+  ["bn", "Плата"], ["fchip", "Память flash", "Сколько памяти на микросхеме платы и на сколько рассчитана прошивка"], ["bver", "Прошивка"], ["bt", "Собрана"], ["wver", "Веб-интерфейс"],
   ["upt", "Работает"], ["uptw", "Wi-Fi на связи"], ["uptm", "MQTT на связи"], ["rst", "Причина перезагрузки"],
   ["heap", "Свободная память"], ["heapblk", "Самый большой кусок", "Если он намного меньше свободной памяти, память раздроблена"],
   ["heapmin", "Меньше всего было", "Наименьший остаток памяти с момента включения"],
   ["loopm", "Задержка за минуту", "Самая долгая остановка основного цикла за последнюю минуту и её причина"],
   ["loopx", "Задержка с запуска", "Без первой минуты, когда плата загружается и подключается к сети"],
   ["freeBytes", "Свободно на диске"], ["fl", "Записей во flash", "С момента включения. Частая запись изнашивает память"]];
+/* Память flash: fchip - на микросхеме (только ESP8266), fbuild - на сколько рассчитана сборка */
+const mb = n => { const m = n / 1048576; return (m >= 1 ? +m.toFixed(m < 10 && m % 1 ? 1 : 0) + " МБ" : Math.round(n / 1024) + " КБ"); };
+function flashSize(e) {
+  const c = +e.fchip || 0, b = +e.fbuild || 0;
+  if (!c && !b) return null;
+  if (!c || !b || c == b) return { t: mb(c || b) };
+  if (c > b) return { t: mb(c) + ", прошивка рассчитана на " + mb(b), w: 1,
+    tip: "Остальная память не используется. Плате подходит сборка на " + mb(c) + ": переход на неё сотрёт файлы на плате, поэтому сначала сохраните их" };
+  return { t: mb(c) + ", а прошивка рассчитана на " + mb(b), bad: 1, tip: "Прошивка собрана для платы с большей памятью и может работать с ошибками. Поставьте сборку на " + mb(c) };
+}
 function pill(id, cls, text) { const p = $("#" + id); if (p) { p.className = "pill " + cls; p.textContent = text; } }
 function info() {
   const e = S.err, dl = $("#inf");
   if (!dl) return;
   dl.textContent = "";
   ROWS.forEach(r => {
-    let v = e[r[0]];
+    const f = r[0] == "fchip" ? flashSize(e) : null;
+    let v = f ? f.t : r[0] == "fchip" ? null : e[r[0]];
     if (v == null || v === "") return;
     v = String(v);
     if (r[0] == "uptm" && (e.mqtt != "e5" || /^0?0:00:00$/.test(v))) v = "нет";
-    const dd = h("dd", { text: v, title: r[2] || null });
+    const dd = h("dd", { text: v, title: (f && f.tip) || r[2] || null });
     if (r[0] == "rst" && /watchdog|exception/i.test(v)) dd.classList.add("bad-n");
+    if (f && f.bad) dd.classList.add("bad-n");
+    if (f && f.w) dd.classList.add("wa-n");
     dl.append(h("dt", { text: r[1], title: r[2] || null }), dd);
   });
   if (!dl.children.length) dl.append(h("p.hint", { text: IOT.isOpen() ? "Жду данные от платы…" : "Нет связи с платой" }));

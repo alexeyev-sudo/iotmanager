@@ -548,6 +548,14 @@ void handleUpdatePage() {
     json += String(millis() / 1000);
     json += F(",\"heap\":");
     json += String(ESP.getFreeHeap());
+#ifdef ESP8266
+    json += F(",\"fchip\":");  // память на самой микросхеме
+    json += String(ESP.getFlashChipRealSize());
+#endif
+#if defined(ESP8266) || defined(ESP32)
+    json += F(",\"fbuild\":");  // на сколько памяти рассчитана сборка
+    json += String(ESP.getFlashChipSize());
+#endif
     json += isNetworkActive() ? F(",\"net\":true") : F(",\"net\":false");
     json += "}";
     HTTP.sendHeader(F("Cache-Control"), "no-store");

@@ -175,7 +175,7 @@ Auth: when enabled, protected handlers need `Authorization: Basic base64(user:pa
 | `/edit` | DELETE | yes | first arg (any name, e.g. `?path=/x`) | recursive delete. 200 text = remaining parent; 400 `BAD PATH`; 404 `FileNotFound` | `:317-320,866-886` |
 | `/edit` | POST multipart | yes | file part; **target path = part filename** (`/` prepended if missing) | 200 empty body; 500 `<error>\r\n` (see below) | `:325-330,753-798` |
 | `/update` | GET | yes | - | built-in HTML update page (PROGMEM) | `:343-346,495-533` |
-| `/update?info` | GET | yes | - | `{"board":"esp8266_16mb","id":"<chipId>","ver":500,"build":"<bt>","md5":"<sketch md5>","safe":0,"up":<s>,"heap":<bytes>,"net":true}` no-store | `:534-555` |
+| `/update?info` | GET | yes | - | `{"board":"esp8266_16mb","id":"<chipId>","ver":500,"build":"<bt>","md5":"<sketch md5>","safe":0,"up":<s>,"heap":<bytes>,"fchip":<bytes>,"fbuild":<bytes>,"net":true}` no-store (`fchip` ESP8266 only, `fbuild` ESP8266/ESP32) | `:534-555` |
 | `/update` | POST multipart | yes | file = firmware.bin (0xE9/0x1F) or littlefs.bin (detected by content); optional `md5` arg | 200 `Файл записан, устройство перезагружается` then reboot; 500 error text (Russian). `Access-Control-Allow-Origin: *` | `:347-350,464-492`; `UpgradeFirm.cpp:277-395` |
 | `/update` | OPTIONS | open | - | 200 + CORS `*` | `:351,459-462` |
 | `/set` | GET | yes | `routerssid`, `routerpass` | only while STA not connected: writes them (as strings) and saves -> 200 `ok`; else 409 Russian text | `:262-279` |
@@ -255,6 +255,7 @@ Example: `[{"name":"toggle","label":"Switch","widget":"toggle","page":"P1","desc
 | `rssi` | int | 0 (no STA) .. 6 excellent | `WiFiUtils.cpp:687-718` |
 | `upt`, `uptm`, `uptw` | str | uptime board/MQTT/Wi-Fi `hh:mm:ss` or `Nd hh:mm` | `PeriodicTasks.cpp:32-34`; `TimeUtils.cpp:5-31` |
 | `fl` | int | flash writes this session | `PeriodicTasks.cpp:36` |
+| `fchip`, `fbuild` | int | flash size in bytes: real chip size (`ESP.getFlashChipRealSize`, ESP8266 only) and the size the build expects (`ESP.getFlashChipSize`). «Системные» shows them as «Память flash», UpdateDevices as the «Flash» column | `PeriodicTasks.cpp:37-43` |
 | `bver`, `bn`, `wver` | str | `"500"`, board name, web version (last word of index.html `<title>`) | `PeriodicTasks.cpp:38-40`; `EspFileSystem.cpp:204-214` |
 | `rst` | str | reset reason | `PeriodicTasks.cpp:42` |
 | `freeBytes` | str | `"93.10% (13.03MB)"` every 10 min | `FileUtils.cpp:339-357`; `PeriodicTasks.cpp:11-15` |

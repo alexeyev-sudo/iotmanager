@@ -35,6 +35,7 @@ import urllib.parse
 FW_VERSION = 500
 FW_NAME = "esp8266_16mb"
 CHIP_ID = "1234567-7654321"          # выдуманный chipId
+FLASH_CHIP = FLASH_BUILD = 16 << 20   # память flash: на микросхеме и на сколько рассчитана сборка (--flash)
 START_DATETIME = 1661990400          # Const.h: имя файла графика = unix - START_DATETIME
 WS_SLOTS = 5                         # WEBSOCKETS_SERVER_CLIENT_MAX
 WS_PAGES_MAX = 3                     # WS_PAGES_MAX
@@ -1383,6 +1384,8 @@ class Board:
         e["fl"] = self.flash_writes
         e["bver"] = str(FW_VERSION)
         e["bn"] = FW_NAME
+        e["fchip"] = FLASH_CHIP
+        e["fbuild"] = FLASH_BUILD
         e["wver"] = self.web_version()
         e["rst"] = "Software/System restart"
         used = self.fs.used()
@@ -2487,9 +2490,9 @@ class HttpServer:
         if not req.has_arg("info"):
             return Resp(200, UPDATE_PAGE, "text/html; charset=utf-8")
         b = self.b
-        js = ('{"board":"%s","id":"%s","ver":%d,"build":"%s","md5":"%s","safe":%d,"up":%d,"heap":%d,"net":%s}' % (
+        js = ('{"board":"%s","id":"%s","ver":%d,"build":"%s","md5":"%s","safe":%d,"up":%d,"heap":%d,"fchip":%d,"fbuild":%d,"net":%s}' % (
             FW_NAME, CHIP_ID, FW_VERSION, b.errors.get("bt", ""), hashlib.md5(b"fakeboard").hexdigest(),
-            1 if b.errors.get("safe") == 1 else 0, b.uptime_ms() // 1000, random.randint(22000, 26000),
+            1 if b.errors.get("safe") == 1 else 0, b.uptime_ms() // 1000, random.randint(22000, 26000), FLASH_CHIP, FLASH_BUILD,
             "false" if b.modes.get("nonet") else "true"))
         return Resp(200, js, "application/json", [("Cache-Control", "no-store")])
 
@@ -2574,6 +2577,7 @@ def parse_args(argv=None):
     ap.add_argument("--fast", action="store_true", help="errors каждые 5 с, точки графика чаще")
     ap.add_argument("--nosync", action="store_true", help="время не синхронизировано, пока не придёт /localt|")
     ap.add_argument("--ip", default="127.0.0.1", help="адрес платы в settings.ip и списке устройств")
+    ap.add_argument("--flash", default=None, help="память flash в МБ: на микросхеме,у сборки, например 16,4")
     ap.add_argument("--chip", default=None, help="chipId платы (для нескольких фальшивых плат сразу)")
     ap.add_argument("--bind", default="127.0.0.1", help="на каком адресе слушать (0.0.0.0 - для телефона в сети)")
     ap.add_argument("--templates", default=DEFAULT_TEMPLATES, help="папка с items.json/widgets.json")
@@ -2582,9 +2586,12 @@ def parse_args(argv=None):
 
 
 async def amain(args):
-    global CHIP_ID
+    global CHIP_ID, FLASH_CHIP, FLASH_BUILD
     if args.chip:
         CHIP_ID = args.chip
+    if args.flash:
+        c, _, b = args.flash.partition(",")
+        FLASH_CHIP, FLASH_BUILD = int(c) << 20, int(b or c) << 20
     auth = ("admin", "admin")
     if args.auth:
         u, _, p = args.auth.partition(":")

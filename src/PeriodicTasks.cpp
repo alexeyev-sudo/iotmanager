@@ -34,6 +34,13 @@ void periodicTasksInit() {
                 doc[F("uptw")] = prettyMillis(wifiUptime);
                 // flash
                 doc[F("fl")] = flashWriteNumber;
+                // размер памяти flash: fchip - сколько на самой микросхеме, fbuild - на сколько рассчитана сборка
+#ifdef ESP8266
+                doc[F("fchip")] = ESP.getFlashChipRealSize();
+#endif
+#if defined(ESP8266) || defined(ESP32)
+                doc[F("fbuild")] = ESP.getFlashChipSize();
+#endif
                 // build ver
                 doc[F("bver")] = String(FIRMWARE_VERSION);
                 doc[F("bn")] = String(FIRMWARE_NAME);
