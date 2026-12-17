@@ -6,6 +6,9 @@
 Выберите плату, отметьте модули и нажмите «Собрать прошивку». Готовый файл появится в папке firmware/<плата>,
 оттуда его берёт UpdateDevices.py - программа обновления устройств по Wi-Fi.
 
+Кнопка «Прошить по проводу…» собирает прошивку и записывает её в плату, подключённую по USB. Для новой платы
+вместе с ней записываются файлы из папки data_svelte: интерфейс, настройки и конфигурация.
+
 Модули ищутся сами по файлам src/modules/*/*/modinfo.json. Файлы проекта создаёт PrepareProject.py, прошивку собирает
 PlatformIO, он ставится вместе с расширением PlatformIO IDE для VS Code.
 """
@@ -50,6 +53,17 @@ OFFLINE = "Не удалось скачать библиотеки. Провер
 REASONS = (("greater than maximum allowed", TOO_BIG), ("overflowed by", TOO_BIG), ("will not fit in region", TOO_BIG),
            ("InternetConnectionError", OFFLINE), ("HTTPClientError", OFFLINE), ("ConnectionError", OFFLINE),
            ("No space left on device", "На диске компьютера кончилось место."))
+
+
+# Что не так при прошивке по проводу. {port} заменяется именем порта
+BUSY = ("Порт {port} занят другой программой. Закройте монитор порта в VS Code, Arduino IDE "
+        "или другую программу, которая с ним работает, и попробуйте снова.")
+GONE = "Порта {port} больше нет. Подключите плату и в окне прошивки нажмите «Обновить список»."
+SILENT = ("Плата не отвечает. Проверьте, что кабель USB передаёт данные, а не только заряжает. Если не поможет: "
+          "держите на плате кнопку FLASH (BOOT), нажмите и отпустите RESET, отпустите FLASH и прошейте снова.")
+WIRE_REASONS = (("PermissionError", BUSY), ("Access is denied", BUSY), ("Отказано в доступе", BUSY),
+                ("FileNotFoundError", GONE), ("cannot find the file", GONE), ("не удается найти", GONE),
+                ("Failed to connect", SILENT), ("Timed out waiting for packet", SILENT), ("Wrong boot mode", SILENT))
 
 
 class Trouble(Exception):
@@ -121,6 +135,50 @@ def find_pio():
     return shutil.which("pio")
 
 
+def find_esptool(pio, board):
+    """Python из PlatformIO и esptool.py из его пакетов: им проверяем, какая плата подключена.
+    Для ESP8266 берём ту версию, которой прошивает платформа espressif8266, для остальных самую новую."""
+    python = Path(pio).with_name("python.exe" if os.name == "nt" else "python")
+    found = []
+    for tool in Path(pio).resolve().parents[2].glob("packages/tool-esptoolpy*/esptool.py"):
+        try:
+            version = json.loads((tool.parent / "package.json").read_text(encoding="utf-8"))["version"]
+            found.append((tuple(int(n) for n in version.split(".")), tool))
+        except (OSError, ValueError, KeyError):
+            continue
+    if not found or not python.is_file():
+        return None
+    if board.startswith(("esp8266", "esp8285")):
+        found = [f for f in found if f[0][:2] == (1, 30000)] or found
+    return [str(python), str(max(found)[1])]
+
+
+def serial_ports(pio):
+    """USB-порты: [(порт, описание)]. Порты Bluetooth и прочие без USB пропускаем"""
+    try:
+        done = subprocess.run([pio, "device", "list", "--json-output"], capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=60, creationflags=NO_WINDOW)
+        ports = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    found = []
+    for port in ports:
+        if "VID:PID" in port.get("hwid", ""):
+            name = port["port"]
+            found.append((name, re.sub(r"\s*\(%s\)$" % re.escape(name), "", port.get("description", ""))))
+    return found
+
+
+def wire_reason(lines, port):
+    """Понятная причина, почему не удалось прошить по проводу"""
+    text = "\n".join(lines)
+    for key, reason in WIRE_REASONS:
+        if key in text:
+            return reason.format(port=port)
+    errors = [line for line in lines if re.search(r"\berror\b|fatal", line, re.I)]
+    return "Не удалось прошить.\n\n" + "\n".join(errors[-3:] or lines[-4:])
+
+
 def replace(temp, target):
     """Заменить файл готовым. Прежний в эту секунду может читать программа обновления."""
     for attempt in range(30):
@@ -171,6 +229,7 @@ class App:
         self.setting_vars, self.module_vars = {}, {}
         self.tasks = queue.Queue()
         self.process = None   # запущенная программа: PrepareProject.py или PlatformIO
+        self.port = ""        # порт, на котором прошивали в последний раз
         self.busy = False     # рабочий поток занят
         self.stopped = False  # сборку остановили кнопкой
         self.stage, self.started, self.result = "", 0, ""  # что происходит сейчас, с какого времени и чем кончилось
@@ -224,6 +283,8 @@ class App:
         self.build_button.pack(side="left")
         self.update_button = ttk.Button(bottom, text="Обновить устройства по Wi-Fi…", command=self.open_updater)
         self.update_button.pack(side="left", padx=em)
+        self.wire_button = ttk.Button(bottom, text="Прошить по проводу…", command=self.wire)
+        self.wire_button.pack(side="left")
         self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=16 * em)
         self.status = ttk.Label(bottom)
         self.status.pack(side="left", padx=em)
@@ -279,10 +340,10 @@ class App:
 
     def refresh(self):
         """Привести кнопки и подписи в соответствие с тем, что сейчас можно делать"""
-        for widget in (self.more, self.update_button):
+        for widget in (self.more, self.update_button, self.wire_button):
             widget.configure(state="disabled" if self.busy else "normal")
         self.boards.configure(state="disabled" if self.busy else "readonly")
-        self.build_button.configure(text="Остановить сборку" if self.busy else "Собрать прошивку")
+        self.build_button.configure(text="Остановить" if self.busy else "Собрать прошивку")
         self.ready.configure(text=self.describe())
 
     def describe(self):
@@ -556,10 +617,146 @@ class App:
         replace(temp, target)
         return target
 
+    # --- прошивка по проводу -------------------------------------------------
+    def wire(self):
+        """Окно: порт и что записывать. Потом сборка и прошивка в рабочем потоке"""
+        pio = find_pio()
+        if not pio:
+            self.warn("Не найден PlatformIO. Установите VS Code и в нём расширение PlatformIO IDE.")
+            return
+        if not self.save():
+            return
+        board = self.board.get()
+        em = tkinter.font.nametofont("TkDefaultFont").measure("0")
+        window = tk.Toplevel(self.root, padx=2 * em, pady=em)
+        window.title("Прошить по проводу")
+        window.transient(self.root)
+        window.resizable(False, False)
+
+        ttk.Label(window, text="Плата: " + board, font=self.root.bold).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, em))
+        ttk.Label(window, text="Порт:").grid(row=1, column=0, sticky="w")
+        port = tk.StringVar()
+        box = ttk.Combobox(window, textvariable=port, state="readonly", width=52)
+        box.grid(row=1, column=1, sticky="we", padx=em)
+        note = ttk.Label(window, foreground="#b00020", wraplength=60 * em)
+        note.grid(row=2, column=1, columnspan=2, sticky="w")
+        found = []
+
+        def scan():
+            window.configure(cursor="watch")
+            window.update()
+            found[:] = serial_ports(pio)
+            window.configure(cursor="")
+            box["values"] = ["%s  %s" % p for p in found]
+            names = [p[0] for p in found]
+            box.current(names.index(self.port) if self.port in names else 0) if found else port.set("")
+            note.configure(text="" if found else "Плата не найдена. Подключите её кабелем USB. Если подключена, "
+                                                  "Windows может не знать её: поставьте драйвер CH340 или CP210x.")
+            go.configure(state="normal" if found else "disabled")
+
+        ttk.Button(window, text="Обновить список", command=scan).grid(row=1, column=2)
+        files = tk.BooleanVar(value=True)
+        texts = ((True, "Новая плата: прошивка и файлы интерфейса",
+                  "Всё, что было на плате, стирается. Записываются интерфейс, настройки и конфигурация из папки "
+                  "data_svelte, в том числе ваша сеть Wi-Fi."),
+                 (False, "Только прошивка",
+                  "Настройки, конфигурация, сценарии и интерфейс на плате остаются прежними."))
+        for row, (value, title, tip) in enumerate(texts, 3):
+            choice = ttk.Frame(window)
+            choice.grid(row=row, column=0, columnspan=3, sticky="w", pady=(em, 0))
+            ttk.Radiobutton(choice, text=title, variable=files, value=value).pack(anchor="w")
+            ttk.Label(choice, text=tip, foreground="#666", wraplength=70 * em).pack(anchor="w", padx=(3 * em, 0))
+
+        def start():
+            if not found:
+                return
+            name = found[box.current()][0]
+            if files.get() and not messagebox.askyesno(
+                    "Прошить по проводу", "Всё, что сейчас записано на плате на %s, будет стёрто: настройки, "
+                    "конфигурация и сценарии.\n\nПрошить?" % name, icon="warning", parent=window):
+                return
+            self.port = name
+            window.destroy()
+            self.log(f"\n--- Прошивка по проводу: {board}, порт {name} ---")
+            self.work(self.wire_job, board, name, files.get())
+
+        buttons = ttk.Frame(window)
+        buttons.grid(row=5, column=0, columnspan=3, sticky="e", pady=(2 * em, 0))
+        go = ttk.Button(buttons, text="Прошить", style="Main.TButton", command=start)
+        go.pack(side="left", padx=em)
+        ttk.Button(buttons, text="Отмена", command=window.destroy).pack(side="left")
+        window.bind("<Escape>", lambda event: window.destroy())
+        window.after(10, scan)
+        window.update_idletasks()
+        try:
+            window.grab_set()  # пока окно открыто, главное не нажимается
+        except tk.TclError:
+            pass
+
+    def wire_job(self, board, port, files):
+        pio = find_pio()
+        self.check_chip(pio, board, port)  # до сборки: если плата не та или порт занят, ждать сборку незачем
+        self.build_job(board)
+        self.upload(pio, board, port, "upload", "Записываю прошивку", "Прошивка записана")
+        if files:
+            self.upload(pio, board, port, "uploadfs", "Записываю файлы интерфейса", "Файлы интерфейса записаны")
+        self.say("ПРОШИТО. Нажмите на плате RESET или отключите и включите питание: без этого обновление по Wi-Fi не начнётся.")
+        if files:
+            try:
+                settings = json.loads((WEB / "settings.json").read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                settings = {}
+            if settings.get("routerssid"):
+                self.say("Плата подключится к сети Wi-Fi «%s». Её имя «%s»: если так уже зовут другую плату, "
+                         "смените имя в разделе «Системные»." % (settings["routerssid"], settings.get("name", "")))
+            else:
+                self.say("Плата создаст точку доступа Wi-Fi. Подключитесь к ней, откройте http://192.168.4.1 "
+                         "и укажите свою сеть в разделе «Подключение».")
+        return "Прошито за %d:%02d" % divmod(int(time.monotonic() - self.started), 60)
+
+    def check_chip(self, pio, board, port):
+        """Подключена ли плата и подходит ли ей сборка. Ничего не записывает"""
+        tool = find_esptool(pio, board) if board.startswith("esp") else None
+        if not tool:
+            return
+        self.stage = "Проверяю плату"
+        lines = []
+        if self.run(tool + ["--port", port, "flash_id"], lines.append):
+            raise Trouble(wire_reason(lines, port))
+        text = "\n".join(lines)
+        chip = re.search(r"Chip is (\S+)", text)
+        size = re.search(r"Detected flash size: (\d+)MB", text)
+        chip, size = chip.group(1) if chip else "", int(size.group(1)) if size else 0
+        self.say("На порту %s плата %s, память %s" % (port, chip or "?", "%d МБ" % size if size else "не определилась"))
+        family = "ESP8266" if board.startswith(("esp8266", "esp8285")) else "ESP32"
+        if chip and (("ESP32" in chip) != (family == "ESP32")):
+            raise Trouble(f"Подключена плата {chip}, а выбрана сборка {board}. Выберите вверху окна подходящую плату.")
+        need = re.search(r"_(\d+)mb", board)
+        if size and need and size < int(need.group(1)):
+            raise Trouble(f"На плате память {size} МБ, а сборка {board} рассчитана на {need.group(1)} МБ. "
+                          f"Выберите вверху окна сборку на {size} МБ и прошейте снова.")
+        if size and need and size > int(need.group(1)):
+            self.say(f"Сборка рассчитана на {need.group(1)} МБ, остальная память платы не будет использоваться.")
+
+    def upload(self, pio, board, port, target, stage, done_text):
+        self.stage = stage
+        lines = collections.deque(maxlen=40)
+
+        def watch(line):
+            lines.append(line)
+            done = re.search(r"\((\d+) ?%\)", line)
+            if done:
+                self.stage = f"{stage}, {done.group(1)} %"
+
+        if self.run([pio, "run", "-e", board, "-t", target, "--upload-port", port], watch, PLATFORMIO_BUILD_DIR=str(WORK / board)):
+            raise Trouble(wire_reason(list(lines), port))
+        self.say(done_text)
+
     def stop(self):
         self.stopped = True
         self.stage = "Останавливаю"
-        self.log("Останавливаю сборку. Прежняя готовая прошивка остаётся на месте.")
+        self.log("Останавливаю. Прежняя готовая прошивка остаётся на месте." +
+                 (" Если плата уже прошивалась, прошейте её снова." if self.stage.startswith("Записыва") else ""))
         self.kill()
 
     def kill(self):
