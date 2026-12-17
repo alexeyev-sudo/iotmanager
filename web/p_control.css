@@ -1,33 +1,44 @@
-/* Управление */
-.cw{--c1:var(--ac);--c2:#c76400;--c3:#11865a;display:flex;flex-wrap:wrap;gap:14px;align-items:stretch;margin-bottom:16px}
+/* Управление: карточки вкладок в несколько колонок, в карточке строки «название - значение», как в прежнем интерфейсе */
+.cw{--c1:var(--ac);--c2:#c76400;--c3:#11865a;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:14px;align-items:start;margin-bottom:16px}
 [data-theme=dark] .cw{--c2:#ffa24a;--c3:#4fd69c}
-.cw>.sec{flex:var(--n,1) 1 calc(var(--n,1)*180px + 16px);min-width:0}
-.cw>.sec.wide{flex-basis:100%}
-.cw>.sec{display:flex;flex-direction:column}
-.cw .tg{flex:1}
+.cw>.sec.wide{grid-column:1/-1}
 .cb svg,.gs{stroke:none;stroke-width:1}
-.tg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:10px;padding:12px}
-.tl{position:relative;display:flex;flex-direction:column;gap:6px;min-width:0;padding:10px 12px;border:1px solid var(--ln);border-radius:8px;background:var(--bg)}
-.tl.wide{grid-column:1/-1;background:var(--card)}
-.tl.lc{border-left:4px solid var(--lc);padding-left:9px}
+.tg{display:flex;flex-direction:column;padding:6px 14px 10px}
+.tl{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"h x" "w w";align-items:center;column-gap:12px;min-width:0;padding:5px 0;min-height:40px}
+.tl+.tl{border-top:1px solid var(--ln)}
+.tl>.th{grid-area:h}
+.tl.ob{grid-template-areas:"h x" "b x" "w w"}
+.tl.ob>.th{align-self:end}
+.tl.ob>.bn{align-self:start}
+.tl>.bn{grid-area:b}
+.tl>.tx{grid-area:x;display:flex;flex-direction:column;align-items:flex-end;gap:2px;min-width:0;max-width:100%}
+.tl>.why{grid-area:w}
+.tl.wide,.tl.wide.ob{grid-template-columns:minmax(0,1fr);grid-template-areas:"h" "b" "x" "w";row-gap:6px;padding:8px 0}
+.tl.wide>.tx{align-items:stretch}
 .th{display:flex;align-items:center;gap:8px;min-height:20px}
-.th .lb{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th .lb{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600;color:var(--tx)}
 .tl.wide .th{flex-wrap:wrap;row-gap:6px}
-.tv{margin:auto 0;font-size:24px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.tv small{font-size:13px;font-weight:600;color:var(--mu);margin-left:4px}
-.na{font-size:12px;color:var(--mu)}
-.tr{display:flex;align-items:center;gap:10px;font-weight:600;min-height:30px;margin:auto 0}
-.tr .tv{flex:1;margin:0}
+.tv{font-size:15px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.tv small{font-size:12.5px;font-weight:600;color:var(--mu);margin-left:3px}
+.tl.wide .tv{font-size:20px;text-align:left}
+/* цвет по уровням: точка перед значением */
+.tl.lc .tv:before{content:"";display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:50%;background:var(--lc);vertical-align:1px}
+.na{font-size:12px;color:var(--mu);text-align:right}
+.tr{display:flex;align-items:center;gap:8px;font-weight:600;min-height:30px}
+.tr .tv{margin:0}
+.tx>.in{width:170px}
+.tx>input.in{text-align:right}
+.tx>select.in{width:auto;max-width:220px}
 .rv{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .why{font-size:12px;font-weight:600;color:var(--wa)}
 .tl.pend .th:after{content:"";flex:none;width:11px;height:11px;border:2px solid var(--ac);border-right-color:transparent;border-radius:50%;animation:ctsp .8s linear infinite}
 @keyframes ctsp{to{transform:rotate(360deg)}}
-.tl.unk{border-color:var(--wa)}
+.tl.unk .lb{color:var(--wa)}
 .tl.fl .tv{animation:ctfl 1s}
 @keyframes ctfl{from{color:var(--ac)}}
 .tl.off .tv,.tl.off .tr,.tl.off .gs,.tl.off .cb{opacity:.55}
 /* элемент другой платы: её имя под названием */
-.bn{margin-top:-5px;font-size:11.5px;line-height:1.3;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bn{font-size:11.5px;line-height:1.3;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tl.off .bn{color:var(--wa)}
 .cbs{margin:-6px 0 12px;font-size:12.5px;color:var(--mu)}
 /* переключатель */
@@ -47,7 +58,7 @@
 .wb.on{background:var(--acw);border-color:var(--ac);color:var(--ac)}
 .wb.on:hover{color:var(--ac)}
 /* графики */
-.cb{position:relative;height:220px;touch-action:pan-y;user-select:none}
+.cb{position:relative;height:170px;touch-action:pan-y;user-select:none}
 .cb svg{display:block;width:100%;height:100%;font-size:11px}
 .cb text{fill:var(--mu)}
 .cb text.lg{fill:var(--tx);font-weight:600}
@@ -59,9 +70,7 @@
 .ctip small{color:var(--mu)}
 .dt{width:auto;height:30px;padding:0 6px;font-size:13px}
 @media (max-width:640px){
- .cw>.sec{flex-basis:100%}
- .tg{grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;padding:10px}
- .tl{padding:9px 10px}
- .tv{font-size:21px}
- .cb{height:190px}
+ .tg{padding:4px 12px 8px}
+ .tx>.in{width:140px}
+ .cb{height:160px}
 }

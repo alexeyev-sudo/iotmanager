@@ -219,13 +219,13 @@ function lvl(o, w, x) {
   o.e.classList.toggle("lc", !!c);
   o.e.style.setProperty("--lc", c || "transparent");
 }
-function valTile(o, w) { o.v = h("div.tv"); o.na = h("span.na", { hidden: true }); o.e.append(o.v, o.na); }
+function valTile(o, w) { o.v = h("div.tv"); o.na = h("span.na", { hidden: true }); o.x.append(o.v, o.na); }
 
 const MAKE = {
   value(o, w) { valTile(o, w); o.u = x => { val(o.v, x, w.after, o); lvl(o, w, x); }; },
   led(o, w) {
     const d = h("span.led"), t = h("span");
-    o.e.append(h("div.tr", null, d, t));
+    o.x.append(h("div.tr", null, d, t));
     o.u = x => {
       const n = num(x, null), c = n == null ? "" : n ? (w.colorOn || "var(--ok)") : (w.colorOff || "");
       d.style.background = c; d.style.setProperty("--lg", c || "transparent"); d.classList.toggle("on", !!n);
@@ -244,7 +244,8 @@ const MAKE = {
     valTile(o, w);
     const b = h("i");
     if (typeof w.color == "string") b.style.background = w.color;
-    o.e.append(h("div.pb", null, b));
+    o.e.classList.add("wide");
+    o.x.append(h("div.pb", null, b));
     o.u = x => { val(o.v, x, w.after, o); b.style.width = part(w, x) * 100 + "%"; };
   },
   round(o, w) {
@@ -256,7 +257,8 @@ const MAKE = {
     g.style.stroke = "var(--ln)"; f.style.stroke = typeof w.color == "string" ? w.color : "var(--ac)"; t.style.fill = "var(--tx)";
     s.append(g, f, t);
     o.na = h("span.na", { hidden: true });
-    o.e.append(s, o.na);
+    o.e.classList.add("wide");
+    o.x.append(s, o.na);
     o.u = x => { const p = part(w, x) * 100; f.setAttribute("stroke-dasharray", p + " 200"); f.style.visibility = p ? "" : "hidden"; t.textContent = isNan(x) || none(x) ? "—" : x + (w.after ? " " + w.after : ""); val(h("i"), x, "", o); };
   },
   fillgauge(o, w) {
@@ -268,15 +270,16 @@ const MAKE = {
     g.append(r);
     s.append(cp, g, b, t);
     o.na = h("span.na", { hidden: true });
-    o.e.append(s, o.na);
+    o.e.classList.add("wide");
+    o.x.append(s, o.na);
     o.u = x => { r.style.transform = "translateY(" + (10 + (1 - part(w, x)) * 80) + "px)"; t.textContent = isNan(x) || none(x) ? "—" : x + (w.after ? " " + w.after : ""); val(h("i"), x, "", o); };
   },
   toggle(o, w) {
-    const b = h("button.sw", { type: "button", role: "switch", "aria-label": w.descr || o.id }), t = h("span");
+    const b = h("button.sw", { type: "button", role: "switch", "aria-label": w.descr || o.id });
     let on = false;
-    const set = v => { on = v; b.setAttribute("aria-checked", v); t.textContent = v ? "Включено" : "Выключено"; };
+    const set = v => { on = v; b.setAttribute("aria-checked", v); b.title = v ? "Включено" : "Выключено"; };
     b.onclick = () => { if (send(o, on ? "0" : "1")) set(!on); };
-    o.e.append(h("div.tr", null, b, t));
+    o.x.append(b);
     o.ctl = [b];
     o.u = (x, id, force) => { if (!o.pend || force) set(num(x, 0) != 0); };
   },
@@ -284,7 +287,8 @@ const MAKE = {
     const on = String(none(w.send) ? "1" : w.send), off = String(w.release == null ? "" : w.release), hold = off !== "";
     const b = h("button.btn.wb", { type: "button", text: w.descr || o.id, title: hold ? "Действует, пока кнопка нажата" : "" });
     o.lb.hidden = true;
-    o.e.append(b);
+    o.e.classList.add("wide");
+    o.x.append(b);
     o.ctl = [b];
     let down = false, cur = "";
     const lit = () => b.classList.toggle("on", down || cur === on);
@@ -306,7 +310,7 @@ const MAKE = {
     if (typeof op == "string") op = op.split(",").map(s => s.trim());
     const f = h("select.in", { "aria-label": w.descr || o.id }, op.map((t, i) => h("option", { value: i, text: String(t) })));
     f.onchange = () => send(o, f.value);
-    o.e.append(f);
+    o.x.append(f);
     o.ctl = [f];
     o.u = (x, id, force) => {
       if (o.pend && !force) return;
@@ -325,7 +329,8 @@ const MAKE = {
     f.oninput = () => { drag = true; show(f.value); clearTimeout(t); t = setTimeout(go, num(w.debounce, 500)); };
     f.onchange = () => { clearTimeout(t); drag = false; go(); };
     o.th.append(v);
-    o.e.append(f);
+    o.e.classList.add("wide");
+    o.x.append(f);
     o.ctl = [f];
     o.r = () => clearTimeout(t);
     o.u = (x, id, force) => { if (force || (!drag && !o.pend)) { sent = null; if (!none(x) && !isNan(x)) f.value = num(x, a / k); show(x); } };
@@ -342,7 +347,7 @@ const MAKE = {
       send(o, v);
     };
     f.onkeydown = e => { if (e.key == "Enter") f.blur(); if (e.key == "Escape") { o.u(o.b.val[o.id], o.id, 1); f.blur(); } };
-    o.e.append(f);
+    o.x.append(f);
     o.ctl = [f];
     o.u = (x, id, force) => { if (force || document.activeElement !== f) f.value = to(x); };
   },
@@ -360,7 +365,7 @@ const MAKE = {
     o.cb = h("div.cb", null, o.svg, o.ce, o.tip);
     o.hg = Array.isArray(w.series) && w.series.length > 1 ? Math.min(3, w.series.length) * 120 + 20 + "px" : "";
     o.hi = h("p.hint", { hidden: true });
-    o.e.append(o.cb, o.hi);
+    o.x.append(o.cb, o.hi);
     o.ctl = [o.di, o.td];
     o.svg.onpointermove = e => hover(o, e);
     o.svg.onpointerleave = () => { o.tip.hidden = true; if (o.cross) o.cross.style.display = "none"; };
@@ -568,11 +573,13 @@ function hover(o, e) {
 function tile(b, w) {
   const id = last(w.topic), k = kind(w);
   const o = { b, id, w, k, ids: [], e: h("div.tl"), lb: h("span.lb", { text: w.descr || id, title: w.descr || id }), why: h("p.why", { hidden: true }) };
+  /* строка: слева название (и имя чужой платы), справа значение или управление; график и шкалы - на всю ширину */
   o.th = h("div.th", null, o.lb);
+  o.x = h("div.tx");
   o.e.append(o.th);
-  if (!b.own) o.e.append(o.bn = h("div.bn", { title: "Элемент платы " + b.name + " (" + b.ip + ")" }));  // чья это плата
+  if (!b.own) o.e.classList.add("ob"), o.e.append(o.bn = h("div.bn", { title: "Элемент платы " + b.name + " (" + b.ip + ")" }));  // чья это плата
+  o.e.append(o.x, o.why);
   MAKE[k](o, w);
-  o.e.append(o.why);
   [id].concat(o.ids).forEach(i => (byId[key(b, i)] = byId[key(b, i)] || []).push(o));
   tiles.push(o);
   return o.e;
@@ -606,10 +613,8 @@ function render() {
   }
   if (!pages.size) return;
   pages.forEach((ws, g) => {
-    const body = h("div.tg"), cnt = ws.filter(x => kind(x[1]) != "chart").length;
+    const body = h("div.tg");
     const sec = h("section.card.sec", null, h("header", null, h("h2", { text: g || "Без вкладки" })), body);
-    if (cnt < ws.length) sec.classList.add("wide");
-    sec.style.setProperty("--n", Math.max(1, Math.min(4, cnt <= 3 ? cnt : Math.ceil(cnt / 2))));
     ws.forEach(x => body.append(tile(x[0], x[1])));
     wr.append(sec);
   });
