@@ -203,7 +203,15 @@ const String getUniqueId(const char* name)
 
 const String getWebVersion()
 {
-    String text = readFile(F("/index.html"), 2000);
+    // Читаем только начало: <title> стоит в самом верху, а весь index.html нового интерфейса больше 4 КБ,
+    // и readFile() с пределом его не отдал бы
+    auto file = FileFS.open(filepath(F("/index.html")), FILE_READ);
+    if (!file) return F("not found");
+    char head[513];
+    size_t got = file.readBytes(head, sizeof(head) - 1);
+    file.close();
+    head[got] = 0;
+    String text = head;
     int start = text.indexOf(F("<title>"));
     int end = text.indexOf(F("</title>"));
     if (start < 0 || end < start) return F("not found");

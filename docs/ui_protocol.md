@@ -256,7 +256,7 @@ Example: `[{"name":"toggle","label":"Switch","widget":"toggle","page":"P1","desc
 | `upt`, `uptm`, `uptw` | str | uptime board/MQTT/Wi-Fi `hh:mm:ss` or `Nd hh:mm` | `PeriodicTasks.cpp:32-34`; `TimeUtils.cpp:5-31` |
 | `fl` | int | flash writes this session | `PeriodicTasks.cpp:36` |
 | `fchip`, `fbuild` | int | flash size in bytes: real chip size (`ESP.getFlashChipRealSize`, ESP8266 only) and the size the build expects (`ESP.getFlashChipSize`). «Системные» shows them as «Память flash», UpdateDevices as the «Flash» column | `PeriodicTasks.cpp:37-43` |
-| `bver`, `bn`, `wver` | str | `"500"`, board name, web version (last word of index.html `<title>`) | `PeriodicTasks.cpp:38-40`; `EspFileSystem.cpp:204-214` |
+| `bver`, `bn`, `wver` | str | `"500"`, board name, web version (last word of index.html `<title>`: the date of the newest web/ source, stamped by web/pack.py; the firmware reads only the first 512 bytes) | `PeriodicTasks.cpp:38-40`; `EspFileSystem.cpp:204-214` |
 | `rst` | str | reset reason | `PeriodicTasks.cpp:42` |
 | `freeBytes` | str | `"93.10% (13.03MB)"` every 10 min | `FileUtils.cpp:339-357`; `PeriodicTasks.cpp:11-15` |
 | `mqtt` | str | `e1`..`e13`, `unk` (e5 connected, e13 connecting, e11 server empty) | `MqttClient.cpp:477-531` |
