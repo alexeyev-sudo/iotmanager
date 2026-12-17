@@ -11,6 +11,22 @@ static void mqttResetPause() {
     mqttWaitTicks = 0;
 }
 
+// Почему не удалось подключиться, словами: для журнала. Коды - mqtt.state() библиотеки PubSubClient
+static String mqttStateText(int state) {
+    switch (state) {
+        case -4: return F("соединение открылось, но сервер не ответил на запрос подключения");
+        case -3: return F("соединение разорвано");
+        case -2: return F("соединение не открылось: сервер не ответил или порт закрыт");
+        case -1: return F("клиент отключён");
+        case 1: return F("сервер не принял версию протокола");
+        case 2: return F("сервер отклонил ID клиента");
+        case 3: return F("сервер недоступен");
+        case 4: return F("неверный логин или пароль");
+        case 5: return F("нет прав на подключение");
+    }
+    return "код " + String(state);
+}
+
 static void mqttIncreasePause() {
     mqttPauseTicks = mqttPauseTicks ? min(mqttPauseTicks * 2, MQTT_RECONNECT_MAX_TICKS) : 1;
     mqttWaitTicks = mqttPauseTicks;
@@ -87,7 +103,30 @@ boolean mqttConnect() {
 
     // setLedStatus(LED_FAST);
 
+#if defined(ESP8266) || defined(ESP32)
+    // Адрес сервера ищем сами, а не внутри библиотеки: так в журнале видно, нашлось ли имя и сколько это заняло
+    SerialPrint("i", F("MQTT"), "Wi-Fi " + String(WiFi.RSSI()) + " dBm, DNS " + WiFi.dnsIP().toString());
+    IPAddress brokerIP;
+    if (!brokerIP.fromString(mqttServer)) {
+        unsigned long started = millis();
+#ifdef ESP8266
+        bool found = WiFi.hostByName(mqttServer.c_str(), brokerIP, 3500);  // столько же ждала библиотека
+#else
+        bool found = WiFi.hostByName(mqttServer.c_str(), brokerIP);
+#endif
+        uint32_t raw = brokerIP;
+        if (!found || raw == 0 || raw == 0xFFFFFFFF) {
+            SerialPrint("E", F("MQTT"), "✖ DNS: адрес сервера по имени не найден, " + String(millis() - started) + " мс");
+            mqttIncreasePause();
+            handleMqttStatus(true, -2);
+            return res;
+        }
+        SerialPrint("i", F("MQTT"), "DNS: " + brokerIP.toString() + ", " + String(millis() - started) + " мс");
+    }
+    mqtt.setServer(brokerIP, mqttPort);
+#else
     mqtt.setServer(mqttServer.c_str(), mqttPort);
+#endif
     // Библиотека молча выбрасывает входящие сообщения длиннее буфера (по умолчанию 256 байт вместе с топиком).
     // Длинные JSON приходят во внешних подписках, им буфер побольше
     bool external = false;
@@ -95,6 +134,7 @@ boolean mqttConnect() {
     mqtt.setBufferSize(external ? 1024 : 512);
 
     if (!mqtt.connected()) {
+        unsigned long started = millis();
         bool connected = false;
         if (mqttUser != "" && mqttPass != "") {
             if (HOMEdDiscovery)
@@ -123,7 +163,7 @@ boolean mqttConnect() {
         }
 
         if (mqtt.state() == 0) {
-            SerialPrint("i", F("MQTT"), F("✔ connected"));
+            SerialPrint("i", F("MQTT"), "✔ connected, " + String(millis() - started) + " мс");
             mqttResetPause();
             handleMqttStatus(true);
             //   setLedStatus(LED_OFF);
@@ -131,6 +171,7 @@ boolean mqttConnect() {
             res = true;
         } else {
             mqttIncreasePause();
+            SerialPrint("E", F("MQTT"), "✖ " + mqttStateText(mqtt.state()) + ", " + String(millis() - started) + " мс");
             SerialPrint("E", F("MQTT"), String(F("🡆 Could't connect, retry in ")) + String(mqttWaitTicks * (MQTT_RECONNECT_INTERVAL / 1000)) + "s");
             handleMqttStatus(true);
             //  setLedStatus(LED_FAST);

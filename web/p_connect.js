@@ -100,7 +100,9 @@ function build() {
     fld("mqttPrefix", "Префикс", inp("mqttPrefix")),
     h("div.two", null,
       h("div.f", null, h("label", { for: "mqttUser", text: "Пользователь" }), inp("mqttUser")),
-      h("div.f", null, h("label", { for: "mqttPass", text: "Пароль" }), pw("mqttPass"))));
+      h("div.f", null, h("label", { for: "mqttPass", text: "Пароль" }), pw("mqttPass"))),
+    h("div", null, h("button.btn.lnk#mqre", { type: "button", hidden: true, onclick: mqttAgain,
+      title: "Плата сразу попробует подключиться с сохранёнными настройками, без паузы между попытками. Подробности - в журнале" }, ico("rbt"), "Подключить заново")));
 
   const ap = card("ap", "Точка доступа", h("span.pill.mu#ast"),
     h("p.hint", { text: "Включается сама, если сеть Wi-Fi недоступна. Адрес платы тогда 192.168.4.1" }),
@@ -259,6 +261,8 @@ function status() {
   else if (e.rssi === 0) pill("wst", "wa", "не подключена");
   else pill("wst", "mu", "");
   const srv = ($("#mqttServer") || {}).value;
+  const re = $("#mqre");
+  if (re) re.hidden = !String(base && base.mqttServer || "").trim() || e.mqtt == "e5";
   if (!String(srv || "").trim()) pill("mst", "mu", "не используется");
   else if (e.mqtt == "e5") pill("mst", "ok", MQ.e5);
   else if (e.mqtt == "e13") pill("mst", "wa", MQ.e13);
@@ -396,6 +400,19 @@ async function relayout(s) {
     const r = await req("/tuoyal|" + lay, { t: 30000 }), ok = r.json("issave");
     if (!ok || !ok.ok) throw new Error("Плата не записала layout.json");
   } else await upload("/layout.json", lay);
+}
+
+/* Переподключить MQTT с тем, что уже записано на плате. После неудач плата ждёт до 5 минут, а так пробует сразу */
+async function mqttAgain() {
+  if (busy) return;
+  const b = $("#mqre");
+  b.disabled = true;
+  note("Подключаю MQTT заново…");
+  try {
+    await req("/mqtt|", { t: 30000 });
+    note("Плата попробовала подключиться. Итог - в строке состояния MQTT, подробности - в журнале платы", "ok", 6000);
+  } catch (e) { note("Не удалось: " + e.message, "er", 6000); }
+  b.disabled = false;
 }
 
 async function save() {
