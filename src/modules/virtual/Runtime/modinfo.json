@@ -33,6 +33,21 @@
         },
         {
             "global": 0,
+            "name": "Время работы: за неделю",
+            "type": "Reading",
+            "subtype": "Runtime",
+            "id": "runweek",
+            "widget": "anydataTm",
+            "page": "Статистика",
+            "descr": "Время работы, за неделю",
+            "int": 60,
+            "target": "relay",
+            "level": 0,
+            "period": "week",
+            "asNumber": 0
+        },
+        {
+            "global": 0,
             "name": "Время работы: за месяц",
             "type": "Reading",
             "subtype": "Runtime",

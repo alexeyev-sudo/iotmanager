@@ -434,7 +434,15 @@ function valuesOf(sub, k) {
   if (!l) items.some(x => x.subtype === sub && x.options && Array.isArray(x.options[k]) && (l = x.options[k]));
   return l && l.length ? l.map(v => Array.isArray(v) ? [String(v[0]), String(v[1])] : [String(v), String(v)]) : null;
 }
-function hintOf(sub, k) { const i = DATA().INFO[sub]; return i && i.p[k] || ""; }
+/* общие поля всех элементов: подсказка, если у модуля нет своей */
+const COMMON = {
+  round: "Знаков после запятой: 0 - целое (1.5 станет 2), 1 - одна цифра (1.5), 2 - две (1.25). -1 - не округлять",
+  multiply: "Значение умножается на это число. 1 - без изменений",
+  plus: "К значению прибавляется это число. 0 - без изменений",
+  map: "Пересчёт диапазона: от,до,в_от,в_до, например 0,1024,0,100. Если первые два числа равны, не действует",
+  needSave: "1 - помнить значение после перезагрузки, 0 - после перезагрузки брать val"
+};
+function hintOf(sub, k) { const i = DATA().INFO[sub]; return i && i.p[k] || COMMON[k] || ""; }
 function wlabel(n) { const w = wids.find(x => x.name === n); return w ? w.label || w.name : n || ""; }
 function byId(list) { const m = {}; list.forEach(i => { if (i && i.id != null && i.id !== "" && !m[i.id]) m[i.id] = i; }); return m; }
 const who = (it, n) => "«" + (it.id || it.descr || "строка " + (n + 1)) + "»";
