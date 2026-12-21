@@ -1,4 +1,5 @@
 #include "DeviceList.h"
+#include "utils/LoopStat.h"
 
 const String getThisDevice() {
     String thisDevice = "{}";
@@ -88,6 +89,7 @@ void udpBroadcastInit() {
     // будем отправлять каждые 60 секунд презентацию данного устройства
     ts.add(
         UDPt, 60000, [&](void*) {  // UDPP
+            LoopStatScope mark(F("рассылка UDP"));
             if (isNetworkActive()) {
                 SerialPrint("i", F("UDP"), F("Broadcast device presentation"));
                 asyncUdp.broadcastTo(getThisDevice().c_str(), 4210);

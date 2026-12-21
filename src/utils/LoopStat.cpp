@@ -1,6 +1,7 @@
 #include "utils/LoopStat.h"
 #include "Global.h"
 #include "classes/IoTItem.h"
+#include "Const.h"
 #ifdef UMM_STATS_FULL
 #include <umm_malloc/umm_malloc.h>
 #endif
@@ -34,26 +35,45 @@ void loopStatBegin() {
     partMax = 0;
 }
 
-// участок закончился, true - он самый долгий в этом цикле
-static bool partIsLongest() {
+static unsigned long sinceMax = 0;  // самый долгий участок с loopStatSinceReset()
+static String sinceName;
+static unsigned long slowMs = 0;  // участок дольше DIAG_SLOW_MS, ещё не записанный в журнал
+static String slowName;
+
+// участок закончился: запоминаем, если он самый долгий в этом цикле, с отдельного отсчёта или очень долгий
+template <typename Name>
+static void partDone(Name name) {
     unsigned long now = millis();
     unsigned long spent = now - partStart;
     partStart = now;
-    if (spent < LOOP_STAT_MIN_MS || spent <= partMax) return false;
-    partMax = spent;
-    return true;
+    if (spent < LOOP_STAT_MIN_MS) return;
+    if (spent > partMax) {
+        partMax = spent;
+        partName = name;
+    }
+    if (spent > sinceMax) {
+        sinceMax = spent;
+        sinceName = name;
+    }
+#if DIAG_SYSLOG
+    // первая минута - подключение к сети и загрузка, там долгие участки обычны
+    if (spent >= DIAG_SLOW_MS && spent > slowMs && now > 60000UL) {
+        slowMs = spent;
+        slowName = name;
+    }
+#endif
 }
 
 void loopStatPart(const __FlashStringHelper* name) {
     heapStat();
     if (heapMinNew) heapStatWho(name);
-    if (partIsLongest()) partName = name;
+    partDone(name);
 }
 
 void loopStatPart(IoTItem* item) {
     heapStat();
     if (heapMinNew) heapStatWho(item->getID());
-    if (partIsLongest()) partName = item->getID();
+    partDone(item->getID());
 }
 
 void loopStatEnd() {
@@ -88,13 +108,21 @@ static uint32_t heapLowest() {
 #endif
 }
 
-void heapStat() {
+uint32_t heapStatStep() {
     uint32_t heap = heapLowest();
-    if (heap >= heapMin) return;
-    heapMin = heap;
-    heapMinAt = millis();
-    heapMinNew = true;
+    if (heap < heapMin) {
+        heapMin = heap;
+        heapMinAt = millis();
+        heapMinNew = true;
+    }
+#if !defined(UMM_STATS_FULL) && defined(ESP32)
+    return ESP.getFreeHeap();  // здесь минимум ведётся с запуска и не сбрасывается, по шагам видно только текущее
+#else
+    return heap;
+#endif
 }
+
+void heapStat() { heapStatStep(); }
 
 void heapStat(const __FlashStringHelper* group, const String& name) {
     heapStat();
@@ -120,6 +148,21 @@ String loopStatMinute() {
 }
 
 String loopStatMax() { return statText(totalMax, totalName); }
+
+void loopStatSinceReset() {
+    sinceMax = 0;
+    sinceName = String();
+}
+
+String loopStatSince() { return statText(sinceMax, sinceName); }
+
+bool loopStatSlowTake(String& text) {
+    if (!slowMs) return false;
+    text = statText(slowMs, slowName);
+    slowMs = 0;
+    slowName = String();
+    return true;
+}
 
 uint32_t heapStatMinValue() { return heapMin; }
 

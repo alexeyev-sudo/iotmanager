@@ -27,8 +27,13 @@
 #define WS_PARAMS_SIZE 1000      // значения элементов собираются в сообщения такого размера
 #define WS_QUEUE_MAX 12          // заданий в очереди одного клиента
 #define WS_MEMORY_RESERVE 8000U  // если памяти меньше, очередь не растим, а ждём её отправки
-#define WS_STUCK_MS 3000UL       // сколько ждём клиента, когда без ожидания не обойтись
-#define WS_DRAIN_MS 10000UL      // сколько ждём всего, если он принимает, но медленно. Всё это время плата стоит
+#define WS_STUCK_MS 2000UL       // сколько ждём клиента, когда без ожидания не обойтись
+// Сколько всего плата может ждать страницы за WS_DRAIN_WINDOW_MS, все ожидания вместе. Всё это время плата стоит:
+// не работают MQTT, сценарии и опрос датчиков. Раньше было 10 с на каждое ожидание, и три сообщения сводки подряд
+// к медленной странице останавливали плату почти на 30 с, а брокер за это время разрывал MQTT.
+// Страница, которая не успевает, отключается и подключится заново сама
+#define WS_DRAIN_MS 3000UL
+#define WS_DRAIN_WINDOW_MS 20000UL
 
 struct WsJob {
     enum Kind : uint8_t {
@@ -311,19 +316,27 @@ static bool wsPump(uint8_t num) {
 // Отправить сейчас, с ожиданием. Нужно, когда файл path вот-вот изменится (пустой путь - любой) или, без path,
 // когда памяти мало: тогда очередь укорачивается до keep заданий
 static void wsDrain(uint8_t num, const String* path, size_t keep = 0) {
+    static unsigned long windowAt = 0, spent = 0;  // сколько уже ждали в текущем окне WS_DRAIN_WINDOW_MS
     unsigned long start = millis(), moved = start;
+    if (start - windowAt > WS_DRAIN_WINDOW_MS) {
+        windowAt = start;
+        spent = 0;
+    }
+    unsigned long budget = spent < WS_DRAIN_MS ? WS_DRAIN_MS - spent : 0;
     while (wsQueue[num]) {
         WsQueue& q = *wsQueue[num];
-        if (path ? (!q.file || (path->length() && q.jobs.front().path != *path)) : q.jobs.size() <= keep) return;
+        if (path ? (!q.file || (path->length() && q.jobs.front().path != *path)) : q.jobs.size() <= keep) break;
         if (wsPump(num)) moved = millis();
-        if (!wsQueue[num]) return;
-        if (millis() - moved > WS_STUCK_MS || millis() - start > WS_DRAIN_MS) {
+        if (!wsQueue[num]) break;
+        if (millis() - moved > WS_STUCK_MS || millis() - start >= budget) {
+            Serial.printf_P(PSTR("[WS] Client %u is too slow, waited %lu ms\n"), num, millis() - start);
             disconnectWSClient(num);
             wsSenderReset(num);
-            return;
+            break;
         }
         delay(1);
     }
+    spent += millis() - start;
 }
 
 // Вызывается перед записью, заменой или удалением файла. Если он как раз отправляется, остаток уходит сразу, иначе
@@ -350,8 +363,22 @@ static void setHeader(WsJob& job, const char* header) {
     job.header[sizeof(job.header) - 1] = 0;
 }
 
-static void wsPush(uint8_t num, WsJob& job) {
-    if (wsQueue[num] && (wsQueue[num]->jobs.size() >= WS_QUEUE_MAX || ESP.getFreeHeap() < WS_MEMORY_RESERVE)) {
+// canDrop - сообщение всем страницам (сводка раз в минуту), отставшей странице его можно не отправлять
+static void wsPush(uint8_t num, WsJob& job, bool canDrop = false) {
+    bool shared = job.kind == WsJob::SHARED_MSG;
+    if (shared && wsQueue[num]) {
+        WsQueue& q = *wsQueue[num];
+        // такое же сообщение ещё ждёт отправки, второе ничего не добавит
+        for (std::list<WsJob>::iterator it = q.jobs.begin(); it != q.jobs.end(); ++it) {
+            if (it->kind == job.kind && !strcmp(it->header, job.header) && (!q.started || it != q.jobs.begin())) return;
+        }
+        // Очередь полна - страница отстала, свежая сводка придёт ей в следующий раз
+        if (canDrop && q.jobs.size() >= WS_QUEUE_MAX) return;
+    }
+    // Общая строка (сводка, настройки) копируется только в момент отправки, в очереди она памяти не занимает,
+    // поэтому из-за нехватки памяти ради неё не ждём
+    bool full = wsQueue[num] && wsQueue[num]->jobs.size() >= WS_QUEUE_MAX;
+    if (wsQueue[num] && (full || (!shared && ESP.getFreeHeap() < WS_MEMORY_RESERVE))) {
         wsDrain(num, nullptr, ESP.getFreeHeap() < WS_MEMORY_RESERVE ? 0 : WS_QUEUE_MAX / 2);
         if (!wsReady(num)) return;
     }
@@ -360,14 +387,7 @@ static void wsPush(uint8_t num, WsJob& job) {
         Serial.println(F("[WS] no memory for queue"));
         return;
     }
-    WsQueue& q = *wsQueue[num];
-    if (job.kind == WsJob::SHARED_MSG) {
-        // такое же сообщение ещё ждёт отправки, второе ничего не добавит
-        for (std::list<WsJob>::iterator it = q.jobs.begin(); it != q.jobs.end(); ++it) {
-            if (it->kind == job.kind && !strcmp(it->header, job.header) && (!q.started || it != q.jobs.begin())) return;
-        }
-    }
-    q.jobs.push_back(std::move(job));
+    wsQueue[num]->jobs.push_back(std::move(job));
 }
 
 // Отправить сообщение "заголовок|0012|данные" сразу, если клиент свободен и оно помещается в буфер соединения целиком
@@ -405,7 +425,7 @@ static void wsDeliver(uint8_t num, const char* header, const char* data, size_t 
         }
         job.text.concat(data, len);
     }
-    wsPush(num, job);
+    wsPush(num, job, broadcast);
 }
 
 static void wsDeliverTo(int client_id, const char* header, const char* data, size_t len, const String* source) {

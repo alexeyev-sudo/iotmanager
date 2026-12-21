@@ -7,6 +7,8 @@
 #include "utils/TimeUtils.h"
 #include "utils/StringUtils.h"
 #include "utils/SysConfig.h"
+#include "utils/WiFiUtils.h"
+#include "WsServer.h"
 
 #define SYSLOG_TMP "/syslog.tmp"
 #define SYSLOG_ALIVE "/alive.txt"  // последняя отметка "работает", переписывается целиком
@@ -62,6 +64,22 @@ void sysLog(const String& msg) {
     f.print(line);
     f.close();
     SerialPrint("i", F("SysLog"), msg);
+}
+
+bool sysLogDiag(const String& msg) {
+#if DIAG_SYSLOG
+    static uint8_t count = 0;
+    if (count > DIAG_RECORDS_MAX) return false;
+    if (++count > DIAG_RECORDS_MAX) {
+        sysLog(F("Диагностика: записей за этот запуск больше не будет"));
+        return false;
+    }
+    sysLog(String(F("Диагностика. ")) + msg);
+    return true;
+#else
+    SerialPrint("i", F("Diag"), msg);
+    return false;
+#endif
 }
 
 #ifdef ESP8266
@@ -172,6 +190,18 @@ void sysLogLoop() {
     if (!lowSaid && heapStatMinValue() < SYSLOG_LOW_HEAP) {
         lowSaid = true;
         sysLog(String(F("Мало памяти: ")) + heapStatMin());
+    }
+    // Долгая остановка замечена посреди цикла, а пишем здесь, в начале следующего: запись во flash сама занимает время
+    String slow;
+    if (loopStatSlowTake(slow)) {
+        slow = String(F("Долгая остановка цикла: ")) + slow;
+        slow += F(", страниц открыто ");
+        slow += String(getNumWSClients());
+        slow += F(", Wi-Fi ");
+        slow += isNetworkActive() ? String(WiFi.RSSI()) + F(" dBm") : String(F("нет"));
+        slow += F(", свободно ");
+        slow += prettyBytes(ESP.getFreeHeap());
+        sysLogDiag(slow);
     }
     if (now - alive >= (alive ? SYSLOG_ALIVE_MS : SYSLOG_ALIVE_FIRST_MS)) {
         alive = now;

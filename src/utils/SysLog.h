@@ -17,5 +17,8 @@
 #define SYSLOG_LOW_HEAP 5000               // меньше этого свободной памяти - записать один раз за запуск
 
 void sysLog(const String& msg);  // записать строку с датой и временем работы
+// Запись временной диагностики (DIAG_SYSLOG в Const.h): не больше DIAG_RECORDS_MAX за запуск, при DIAG_SYSLOG 0 ничего.
+// false - запись не сделана
+bool sysLogDiag(const String& msg);
 void sysLogBoot();               // в setup() после загрузки настроек: строка о запуске
 void sysLogLoop();               // каждый проход loop()

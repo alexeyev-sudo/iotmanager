@@ -262,9 +262,12 @@ void setup() {
             #endif
 #endif
             // сохраняем значения IoTItems в файл, если были изменения (установлены маркеры на сохранение)
+            loopStatPart(F("задачи"));
             saveValuesByTimer();
+            loopStatPart(F("сохранение значений"));
 
             // проверяем все элементы на тухлость
+            LoopStatScope mark(F("секундные проверки"));
             for (std::list<IoTItem *>::iterator it = IoTItems.begin(); it != IoTItems.end(); ++it) {
                 (*it)->checkIntFromNet();
 
@@ -275,7 +278,7 @@ void setup() {
 
 #ifdef STANDARD_WEB_SOCKETS
     // проверяем, что клиенты WS на связи, и закрываем соединения с пропавшими
-    ts.add(PiWS, 3000, [&](void*) { wsCheckClients(); }, nullptr, true);
+    ts.add(PiWS, 3000, [&](void*) { LoopStatScope mark(F("проверка страниц")); wsCheckClients(); }, nullptr, true);
 #endif
 
     // test

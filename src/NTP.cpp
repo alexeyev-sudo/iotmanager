@@ -6,6 +6,7 @@
 
 #include "Global.h"
 #include "utils/SerialPrint.h"
+#include "utils/LoopStat.h"
 
 // признак ошибки времени проверяется каждую секунду, а json переписываем только при его изменении
 static void setTimeError(int state) {
@@ -25,6 +26,7 @@ void ntpInit() {
 
     ts.add(
         TIME, 1000, [&](void*) {
+            LoopStatScope mark(F("часы"));
             unixTime = getSystemTime();
             //SerialPrint("I", F("NTP"), "TIME " + String(unixTime));
             // Время после перезагрузки взято из памяти RTC, при появлении сети его нужно сверить с сервером

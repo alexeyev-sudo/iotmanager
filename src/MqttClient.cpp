@@ -1,5 +1,7 @@
 #include "MqttClient.h"
 #include "classes/IoTDiscovery.h"
+#include "utils/LoopStat.h"
+#include "utils/SysLog.h"
 
 // Попытка подключения к недоступному брокеру останавливает плату на несколько секунд,
 // поэтому после каждой неудачи ждём дольше: 20, 40, 80, 160 с и далее 5 минут
@@ -27,6 +29,48 @@ static String mqttStateText(int state) {
     return "код " + String(state);
 }
 
+static bool mqttWasConnected = false;    // связь была, её пропажу ещё не записали
+static unsigned long mqttConnectedAt = 0;  // когда подключились
+static bool mqttClosedByUs = false;        // сообщение ушло не целиком, и соединение закрыла сама плата
+
+// Полное обновление по команде HELLO: по одному сообщению за проход loop(), см. MQTT_KEEPALIVE_S в Const.h
+enum FullUpdateStage : uint8_t { FU_IDLE, FU_WIDGETS, FU_STATUS, FU_CHARTS };
+static FullUpdateStage fuStage = FU_IDLE;
+static size_t fuPos = 0;    // FU_WIDGETS: с какого места layout.json продолжать, 0 - с начала
+static size_t fuIndex = 0;  // FU_STATUS, FU_CHARTS: с какого элемента продолжать
+static void fullUpdateStep();
+
+// Связь пропала: почему, сколько продержалась и не останавливался ли перед этим цикл. В журнал на странице всегда,
+// в системный журнал - как временная диагностика (DIAG_SYSLOG)
+static void mqttLostReport() {
+    if (!mqttWasConnected) return;
+    mqttWasConnected = false;
+    bool wifi = isNetworkActive();
+    if (wifi) mqtt.connected();  // заодно обновляет mqtt.state()
+    int state = mqtt.state();
+    String s = F("MQTT: связь пропала: ");
+    if (wifi) {
+        s += mqttStateText(state);
+        s += F(" (код ");
+        s += String(state);
+        s += ')';
+    } else {
+        s += F("пропал Wi-Fi");
+    }
+    if (mqttClosedByUs) s += F(", сообщение ушло не целиком, соединение закрыла плата");
+    s += F("; была на связи ");
+    s += prettyMillis(millis() - mqttConnectedAt);
+    s += F("; самая долгая остановка цикла за это время ");
+    s += loopStatSince();
+    if (wifi) {
+        s += F("; Wi-Fi ");
+        s += String(WiFi.RSSI());
+        s += F(" dBm");
+    }
+    SerialPrint("E", F("MQTT"), s);
+    sysLogDiag(s);
+}
+
 static void mqttIncreasePause() {
     mqttPauseTicks = mqttPauseTicks ? min(mqttPauseTicks * 2, MQTT_RECONNECT_MAX_TICKS) : 1;
     mqttWaitTicks = mqttPauseTicks;
@@ -45,9 +89,11 @@ void mqttInit() {
     espClient.setTimeout(3500);
 #endif
     mqtt.setSocketTimeout(5);
+    mqtt.setKeepAlive(MQTT_KEEPALIVE_S);
     ts.add(
         WIFI_MQTT_CONNECTION_CHECK, MQTT_RECONNECT_INTERVAL,
         [&](void*) {
+            LoopStatScope mark(F("проверка MQTT"));
             if (isNetworkActive()) {
                 SerialPrint("i", F("WIFI"), "http://" + jsonReadStr(settingsFlashJson, F("ip")));
                 wifiUptimeCalc();
@@ -59,6 +105,7 @@ void mqttInit() {
                     // setLedStatus(LED_OFF);
                 } else {
                     SerialPrint("E", F("MQTT"), F("✖ Connection lost"));
+                    mqttLostReport();
                     handleMqttStatus(false);
                     mqttUptime = 0;
                     if (mqttWaitTicks) mqttWaitTicks--;
@@ -81,10 +128,39 @@ void mqttInit() {
 
 void mqttLoop() {
     if (!isNetworkActive() || !mqtt.connected()) {
+        mqttLostReport();
         return;
     }
     mqtt.loop();
+    if (fuStage != FU_IDLE && mqtt.connected()) fullUpdateStep();
 }
+
+// Память по шагам подключения: на каком шаге её становится мало. В журнал на странице - всегда, в системный журнал -
+// если на каком-то шаге было меньше DIAG_MQTT_HEAP_LOW (временная диагностика, DIAG_SYSLOG в Const.h)
+struct MqttHeapTrace {
+    uint32_t lowest = 0xFFFFFFFF;
+    String text;
+    MqttHeapTrace() {
+        heapStat();  // минимум до подключения - отдельно, дальше считаем по шагам
+        text = F("MQTT память: было ");
+        text += prettyBytes(ESP.getFreeHeap());
+    }
+    void step(const __FlashStringHelper* name) {
+        uint32_t low = heapStatStep();
+        if (low < lowest) lowest = low;
+        text += F(", ");
+        text += name;
+        text += F(" - меньше всего ");
+        text += prettyBytes(low);
+    }
+    ~MqttHeapTrace() {
+        step(F("в конце"));
+        text += F(", стало ");
+        text += prettyBytes(ESP.getFreeHeap());
+        SerialPrint("i", F("MQTT"), text);
+        if (lowest < DIAG_MQTT_HEAP_LOW) sysLogDiag(text);
+    }
+};
 
 boolean mqttConnect() {
     getMqttData();
@@ -97,6 +173,7 @@ boolean mqttConnect() {
         return res;
     }
     SerialPrint("i", "MQTT", F("connection started"));
+    MqttHeapTrace trace;
 
     SerialPrint("i", "MQTT", "broker " + mqttServer + ":" + String(mqttPort, DEC));
     SerialPrint("i", "MQTT", "topic " + mqttRootDevice);
@@ -122,6 +199,7 @@ boolean mqttConnect() {
             return res;
         }
         SerialPrint("i", F("MQTT"), "DNS: " + brokerIP.toString() + ", " + String(millis() - started) + " мс");
+        trace.step(F("DNS"));
     }
     mqtt.setServer(brokerIP, mqttPort);
 #else
@@ -162,12 +240,18 @@ boolean mqttConnect() {
             return res;
         }
 
+        trace.step(F("соединение"));
         if (mqtt.state() == 0) {
             SerialPrint("i", F("MQTT"), "✔ connected, " + String(millis() - started) + " мс");
             mqttResetPause();
+            mqttWasConnected = true;
+            mqttConnectedAt = millis();
+            mqttClosedByUs = false;
+            loopStatSinceReset();
             handleMqttStatus(true);
             //   setLedStatus(LED_OFF);
             mqttSubscribe();
+            trace.step(F("подписки"));
             res = true;
         } else {
             mqttIncreasePause();
@@ -182,6 +266,7 @@ boolean mqttConnect() {
 
 void mqttDisconnect() {
     SerialPrint("i", F("MQTT"), F("disconnected"));
+    mqttWasConnected = false;  // отключились сами, это не обрыв
     mqtt.disconnect();
 }
 
@@ -298,33 +383,12 @@ void mqttCallback(char* topic, uint8_t* payload, size_t length) {
     String kind = ours ? topicPart(topicStr, 2) : String();
 
     if (topicStr == mqttPrefix && payloadStr.startsWith("HELLO")) {
+        // Виджеты, значения и графики уходят по одному за проход loop() (fullUpdateStep). Раньше всё уходило здесь
+        // одним проходом: плата стояла, пока каждое сообщение не подтвердит брокер. Новый HELLO начинает заново
         SerialPrint("i", F("MQTT"), F("Full update"));
-
-        // публикация всех виджетов
-        publishWidgets();
-
-        // публикация всех статус сообщений при подключении приложения и генерация события подключения приложения в модулях
-        for (std::list<IoTItem*>::iterator it = IoTItems.begin(); it != IoTItems.end(); ++it) {
-            if ((*it)->iAmLocal) {
-                publishStatusMqtt((*it)->getID(), (*it)->getValue());
-                (*it)->onMqttWsAppConnectEvent();
-            }
-        }
-
-        // отправка данных графиков. Раньше здесь стояло условие getSubtype() == "Loging" || "LogingDaily", которое
-        // всегда истинно. У обычных элементов publishValue() ничего не делает, а графики Loging2, Loging3 и LogingHourly
-        // отправлялись только благодаря этому, поэтому вызываем у всех, как и раньше
-        for (std::list<IoTItem*>::iterator it = IoTItems.begin(); it != IoTItems.end(); ++it) {
-            (*it)->setPublishDestination(TO_MQTT);
-            (*it)->publishValue();
-        }
-
-#ifdef GATE_MODE
-        publishTimes();
-#endif
-#ifdef EnableLogging
-        choose_log_date_and_send();
-#endif
+        fuStage = FU_WIDGETS;
+        fuPos = 0;
+        fuIndex = 0;
     }
 
     else if (topicStr.startsWith(mqttRootDevice + "/") && topicStr.endsWith(F("/control"))) {
@@ -382,6 +446,7 @@ static bool publishBegin(const String& topic, size_t length, bool retained) {
 // Сообщение ушло не целиком: брокер примет следующие пакеты за его продолжение, соединение нужно начать заново
 static void publishBroken() {
     SerialPrint("E", F("MQTT"), F("message sent partially, reconnect"));
+    mqttClosedByUs = true;
     espClient.stop();
 }
 
@@ -468,6 +533,77 @@ void publishWidgets() {
         } while (file.findUntil(",", "]"));
     }
     file.close();
+}
+
+// Следующий виджет из layout.json. Файл открываем на каждом шаге и продолжаем с запомненного места: держать его
+// открытым между проходами loop() нельзя, конфигурацию в это время могут сохранить. false - виджетов больше нет
+static bool publishNextWidget() {
+    auto file = seekFile(F("layout.json"));
+    if (!file) {
+        SerialPrint("E", F("MQTT"), F("no file layout.json"));
+        return false;
+    }
+    file.setTimeout(0);  // данные файла доступны сразу, ждать их не нужно
+    if (fuPos ? file.seek(fuPos) : file.find("[")) {
+        while (file.available() && (isspace(file.peek()) || file.peek() == ',')) file.read();
+        if (file.peek() == '{') {  // иначе список пуст или закончился
+            DynamicJsonDocument doc(2048);
+            DeserializationError error = deserializeJson(doc, file);  // читает ровно до конца объекта
+            if (error) {
+                SerialPrint("E", F("MQTT"), error.f_str());
+                jsonWriteInt(errorsHeapJson, F("jse3"), 1);  // Ошибка чтения json файла с виджетами при отправки в mqtt
+            } else {
+                fuPos = file.position();
+                file.close();
+                publishData("config", doc.as<String>());
+                return true;
+            }
+        }
+    }
+    file.close();
+    return false;
+}
+
+static IoTItem* itemAt(size_t index) {
+    for (std::list<IoTItem*>::iterator it = IoTItems.begin(); it != IoTItems.end(); ++it, index--)
+        if (!index) return *it;
+    return nullptr;
+}
+
+// Один шаг полного обновления: одно сообщение
+static void fullUpdateStep() {
+    if (fuStage == FU_WIDGETS) {
+        if (publishNextWidget()) return;
+        fuStage = FU_STATUS;
+        fuIndex = 0;
+    }
+    if (fuStage == FU_STATUS) {
+        // значения элементов и событие подключения приложения в модулях
+        while (IoTItem* item = itemAt(fuIndex++)) {
+            if (!item->iAmLocal) continue;
+            publishStatusMqtt(item->getID(), item->getValue());
+            item->onMqttWsAppConnectEvent();
+            return;
+        }
+        fuStage = FU_CHARTS;
+        fuIndex = 0;
+    }
+    if (fuStage == FU_CHARTS) {
+        // Данные графиков. У обычных элементов publishValue() ничего не делает, а графики Loging, Loging2, Loging3,
+        // LogingHourly отправляют свои файлы, поэтому вызываем у всех, как и раньше
+        if (IoTItem* item = itemAt(fuIndex++)) {
+            item->setPublishDestination(TO_MQTT);
+            item->publishValue();
+            return;
+        }
+#ifdef GATE_MODE
+        publishTimes();
+#endif
+#ifdef EnableLogging
+        choose_log_date_and_send();
+#endif
+        fuStage = FU_IDLE;
+    }
 }
 
 bool publishChartFileToMqtt(String path, String id, int maxCount) {

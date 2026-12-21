@@ -6,11 +6,15 @@ void periodicTasksInit() {
         PTASK, 1000 * 60, [&](void*) {
             // Подсчёт занятого места обходит всю файловую систему, а версия веб-интерфейса читается
             // из файла, поэтому обновляем их раз в 10 минут
+            // Отметки по шагам: в «Задержке» и в журнале видно, какой именно шаг задержал цикл
+            loopStatPart(F("задачи"));  // всё до этой задачи, у чего нет своей отметки
             static uint8_t minute = 0;
             static String webVersion;
             if (minute == 0) {
                 getFSInfo();
+                loopStatPart(F("место на диске"));
                 webVersion = getWebVersion();
+                loopStatPart(F("версия интерфейса"));
             }
             if (++minute >= 10) minute = 0;
 
@@ -48,8 +52,9 @@ void periodicTasksInit() {
                 // reset reason
                 doc[F("rst")] = restartReason();
             });
-            periodicWsSend();
             loopStatPart(F("сводка за минуту"));
+            periodicWsSend();
+            loopStatPart(F("сводка в веб-сокет"));
         },
         nullptr, true);
     SerialPrint("i", "Task", F("Periodic tasks init"));
