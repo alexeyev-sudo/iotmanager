@@ -79,7 +79,7 @@ class PressureSensor : public PressureItem {
     PressureSensor(const String& parameters) : PressureItem(parameters) {
         jsonRead(parameters, F("pin"), _pin);
         _pMin = readNumber(parameters, F("pMin"), 0);
-        _pMax = readNumber(parameters, F("pMax"), 30);
+        _pMax = readNumber(parameters, F("pMax"), 46);
 
         String out;
         if (jsonRead(parameters, F("out"), out, false) && out.indexOf('-') > 0) {
@@ -160,9 +160,9 @@ class PressureFan : public PressureItem {
     PressureFan(const String& parameters) : PressureItem(parameters) {
         _sensor = readId(parameters, F("sensor"));
         _fan = readId(parameters, F("fan"));
-        _pOff = readNumber(parameters, F("pOff"), 5);
-        _pOn = readNumber(parameters, F("pOn"), 7);
-        _pFull = readNumber(parameters, F("pFull"), 9);
+        _pOff = readNumber(parameters, F("pOff"), 13);
+        _pOn = readNumber(parameters, F("pOn"), 14);
+        _pFull = readNumber(parameters, F("pFull"), 17);
         _kickMs = max(0.0f, readNumber(parameters, F("kick"), 2)) * 1000;
 
         // Автоматика включена, если не сохранено или не задано другое
