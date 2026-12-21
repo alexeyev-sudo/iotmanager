@@ -1,0 +1,72 @@
+{
+    "menuSection": "sensors",
+    "configItem": [
+        {
+            "global": 0,
+            "name": "SHT40 Температура",
+            "type": "Reading",
+            "subtype": "Sht40t",
+            "id": "tmp40",
+            "widget": "anydataTmp",
+            "page": "Сенсоры",
+            "descr": "Температура",
+            "addr": "0x44",
+            "int": 15,
+            "round": 1
+        },
+        {
+            "global": 0,
+            "name": "SHT40 Влажность",
+            "type": "Reading",
+            "subtype": "Sht40h",
+            "id": "hum40",
+            "widget": "anydataHum",
+            "page": "Сенсоры",
+            "descr": "Влажность",
+            "addr": "0x44",
+            "int": 15,
+            "heat": 0,
+            "round": 0
+        }
+    ],
+    "about": {
+        "authorName": "",
+        "authorContact": "",
+        "authorGit": "",
+        "specialThanks": "",
+        "moduleName": "Sht40",
+        "moduleVersion": "1.0",
+        "usedRam": {
+            "esp32_4mb": 15,
+            "esp8266_4mb": 15
+        },
+        "subTypes": [
+            "Sht40t",
+            "Sht40h"
+        ],
+        "title": "Температура и влажность SHT40 (SHT41, SHT45)",
+        "moduleDesc": "Датчики Sensirion SHT4x по шине I2C: SDA к D2, SCL к D1, питание 3,3 В. Свои пины шины задаются в системных настройках. Температура и влажность одного датчика берутся из одного замера. Если датчик не отвечает, элемент показывает nan и создаёт событие <id>_onError.",
+        "propInfo": {
+            "addr": "Адрес датчика на шине. У большинства SHT40 это 0x44, у SHT40-B 0x45. Адрес указан в названии чипа или в описании платы",
+            "int": "Как часто опрашивать датчик, секунд",
+            "heat": "1 - при влажности от 95 % раз в 5 минут прогревать датчик на 1 секунду, чтобы он не залипал на 100 % после росы. 30 секунд после прогрева показываются прежние числа. 0 - не греть"
+        },
+        "propNames": {
+            "addr": "адрес на шине",
+            "heat": "прогрев от росы, 1 - да"
+        },
+        "propValues": {
+            "addr": {
+                "0x44": "0x44 (обычный)",
+                "0x45": "0x45 (SHT40-B)",
+                "0x46": "0x46"
+            }
+        },
+        "retInfo": "Sht40t: температура, °C. Sht40h: влажность, %. При неисправности nan и событие <id>_onError"
+    },
+    "defActive": false,
+    "usedLibs": {
+        "esp32*": [],
+        "esp82*": []
+    }
+}
