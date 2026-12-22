@@ -8,7 +8,7 @@ extern IoTGpio IoTgpio;
 // Pressure    - датчик: 0,5-4,5 В, 0-5 В, 0-10 В или 4-20 мА через резистор. Обрыв провода, пропавшее питание
 //               и замыкание видны по напряжению, тогда вместо давления элемент отдаёт nan.
 // PressureFan - регулятор: чем выше давление, тем быстрее вентилятор. Скорость 0-100 % получает другой элемент,
-//               например Dimmer8266. Нет показаний - полная скорость: конденсатор нельзя оставлять без обдува.
+//               например Dimmer8266 или Dimmer32. Нет показаний - полная скорость: конденсатор нельзя оставлять без обдува.
 
 #define PRESSURE_SAMPLES 40      // 40 отсчётов через 7 мс: наводка от сети 50 и 100 Гц усредняется до нуля
 #define PRESSURE_SAMPLE_MS 7UL   // АЦП ESP8266 нельзя опрашивать чаще 5 мс, это мешает Wi-Fi
@@ -52,6 +52,7 @@ class PressureSensor : public PressureItem {
     bool _ready = false;
     unsigned long _sampleMs = 0;
     float _last = NAN;  // давление прошлого измерения
+    bool _badPin = false;  // на этом выводе измерить нельзя (ESP32)
 
 #ifdef ESP32
     // милливольты с учётом заводской калибровки АЦП
@@ -87,14 +88,22 @@ class PressureSensor : public PressureItem {
             _uMin = out.toFloat();
             _uMax = out.substring(out.indexOf('-') + 1).toFloat();
         }
-        // На D1 mini и NodeMCU вход A0 измеряет до 3,2 В. Резистор перед ним поднимает предел: 180 кОм - до 5 В, 680 кОм - до 10 В
         _adc = readNumber(parameters, F("adc"), 0);
+#ifdef ESP32
+        // Своего делителя у входа нет, ставим внешний: 10 + 10 кОм - предел 6,6 В, 30 + 10 кОм - 13,2 В
+        if (_adc <= 0) _adc = _uMax > 5 ? 13.2f : _uMax > 3.2f ? 6.6f : 3.3f;
+        // второй АЦП занят передатчиком Wi-Fi, с ним вместо давления были бы нули
+        int channel = digitalPinToAnalogChannel(_pin);
+        _badPin = channel < 0 || channel >= SOC_ADC_MAX_CHANNEL_NUM;
+#else
+        // На D1 mini и NodeMCU вход A0 измеряет до 3,2 В. Резистор перед ним поднимает предел: 180 кОм - до 5 В, 680 кОм - до 10 В
         if (_adc <= 0) _adc = _uMax > 5 ? 10 : _uMax > 3.2f ? 5 : 3.2f;
+#endif
         value.valD = NAN;  // до первого измерения давление неизвестно, 0 приняли бы за настоящее
     }
 
     void loop() {
-        if (millis() - _sampleMs >= PRESSURE_SAMPLE_MS) {
+        if (!_badPin && millis() - _sampleMs >= PRESSURE_SAMPLE_MS) {
             _sampleMs = millis();
             _samples[_next] = readInput();
             if (++_next == PRESSURE_SAMPLES) {
@@ -102,14 +111,16 @@ class PressureSensor : public PressureItem {
                 _ready = true;
             }
         }
-        if (_ready) IoTItem::loop();
+        if (_ready || _badPin) IoTItem::loop();
     }
 
     void doByInterval() {
         float volts = readVolts();
         float p = NAN;
         const __FlashStringHelper* trouble = nullptr;
-        if (_pMax <= _pMin || _uMax <= _uMin)
+        if (_badPin)
+            trouble = F("вывод не подходит: у ESP32-S3 нужен GPIO 1-10, у ESP32 - 32-39");
+        else if (_pMax <= _pMin || _uMax <= _uMin)
             trouble = F("проверьте настройки датчика");
         else if (_uMin > 0 && volts < _uMin / 2)  // у выхода 0-5 и 0-10 В обрыв от нулевого давления не отличить
             trouble = F("обрыв провода или нет питания датчика");

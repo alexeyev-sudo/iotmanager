@@ -414,7 +414,7 @@ function editor(getItems, changed) {
    Элементы
    ====================================================================================================== */
 const GPIO = ["ButtonIn", "ButtonOut", "Pwm8266", "Pwm32", "Dht1122t", "Dht1122h", "Ds18b20", "Impulse", "Multitouch", "Buzzer", "IoTServo", "IoTWiegand",
-  "BurstFireSSR", "Dimmer8266", "Sonar", "Encoder", "Ws2812b", "FreqMeterF", "Mhz19pwm", "DS2401", "IRremote", "RCswitch"];
+  "BurstFireSSR", "Dimmer8266", "Dimmer32", "Sonar", "Encoder", "Ws2812b", "FreqMeterF", "Mhz19pwm", "DS2401", "IRremote", "RCswitch"];
 const ONEPIN = ["Ds18b20", "Dht1122t", "Dht1122h", "Ds2423a", "Ds2423b"];  // на одном пине у них обычно несколько элементов
 const PINK = /^(pin|pins|gatePin|zcPin|zc|triac|pinTrig|pinEcho|pinTx|pinRx|pinD0|pinD1)$/;
 
