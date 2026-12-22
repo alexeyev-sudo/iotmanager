@@ -21,11 +21,12 @@ const IMPORTANT = {
   "/scenario.txt": "Это сценарий. Без него автоматика перестанет работать.",
   "/layout.json": "Это раскладка виджетов. Без неё раздел «Управление» будет пустым.",
   "/values.json": "Здесь сохранённые значения элементов (уставки, счётчики). Они сбросятся.",
+  "/values/values.json": "Здесь сохранённые значения элементов (уставки, счётчики). Они сбросятся.",
   "/index.html": "Это страница веб-интерфейса. Без неё интерфейс платы не откроется.",
   "/build": "Это файлы веб-интерфейса. Без них интерфейс платы не откроется."
 };
 const important = p => IMPORTANT[p] || (/^\/build\//.test(p) ? IMPORTANT["/build"] : null);
-const APPLY = /^\/(config\.json|scenario\.txt|values\.json)$/;  // работают только после «Применить»
+const APPLY = /^\/(config\.json|scenario\.txt|values\.json|values\/values\.json)$/;  // работают только после «Применить»
 const TEXT = /\.(json|txt|html?|js|css|csv|md|svg|xml|ini|log)$/i, IMG = /\.(png|jpe?g|gif|svg|ico|bmp|webp)$/i;
 const MAXED = 200 * 1024;
 const ERR = [  // ответы платы
@@ -84,7 +85,7 @@ function build() {
     h("section.card", null, h("header", null, ico("shield"), h("h2", { text: "Важные файлы" })),
       h("div.bd", null,
         h("p.hint", null, h("b", { text: "settings.json" }), " — настройки, ", h("b", { text: "config.json" }), " — элементы, ",
-          h("b", { text: "scenario.txt" }), " — сценарий, ", h("b", { text: "layout.json" }), " — виджеты, ", h("b", { text: "values.json" }),
+          h("b", { text: "scenario.txt" }), " — сценарий, ", h("b", { text: "layout.json" }), " — виджеты, ", h("b", { text: "values/values.json" }),
           " — сохранённые значения. ", h("b", { text: "index.html" }), " и папка ", h("b", { text: "build" }), " — сам интерфейс."),
         h("p.hint", { text: "Новые config.json, scenario.txt и values.json начинают работать после кнопки «Применить», которая появится после записи. Настройки settings.json плата перечитывает сразу." }),
         h("p.hint", { text: "Перед правкой важных файлов полезно сделать резервную копию в разделе «Подключение»." }))));

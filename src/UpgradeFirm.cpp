@@ -574,7 +574,7 @@ bool putUserDataToRam() {
     ok = loadUserFile(F("settings.json"), update.settingsFlashJson, update.settingsLoaded) && ok;
     ok = loadUserFile(F("layout.json"), update.layoutJson, update.layoutLoaded) && ok;
     ok = loadUserFile(F("scenario.txt"), update.scenarioTxt, update.scenarioLoaded) && ok;
-    ok = loadUserFile(F("values.json"), update.valuesJson, update.valuesLoaded) && ok;
+    ok = loadUserFile(valuesFilePath(), update.valuesJson, update.valuesLoaded) && ok;
     ok = loadUserFile("dash.json", update.dashJson, update.dashLoaded) && ok;
     // update.chartsData = createDataBaseSting();
     return ok;
@@ -586,7 +586,7 @@ void saveUserDataToFlash() {
     if (update.settingsLoaded) writeFile(F("/settings.json"), update.settingsFlashJson);
     if (update.layoutLoaded) writeFile(F("/layout.json"), update.layoutJson);
     if (update.scenarioLoaded) writeFile(F("/scenario.txt"), update.scenarioTxt);
-    if (update.valuesLoaded) writeFile(F("/values.json"), update.valuesJson);
+    if (update.valuesLoaded) writeFile(F(VALUES_FILE), update.valuesJson);
     if (update.dashLoaded) writeFile(F("/dash.json"), update.dashJson);
     // writeDataBaseSting(update.chartsData);
 }

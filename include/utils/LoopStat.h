@@ -20,7 +20,8 @@ uint32_t heapStatMinValue();  // то же числом, байт
 
 void loopStatSinceReset();  // начать отдельный отсчёт самого долгого участка, например с подключения к MQTT
 String loopStatSince();     // самый долгий участок с loopStatSinceReset()
-bool loopStatSlowTake(String& text);  // участок дольше DIAG_SLOW_MS, если был: текст для журнала, и забыть его
+bool loopStatSlowTake(unsigned long& ms, String& name);  // участок дольше DIAG_SLOW_MS, если был: сколько и какой, и забыть его
+String loopStatText(unsigned long ms, const String& name);  // "1234 мс (name)"
 
 // Отметка в конце задачи: участок от прошлой отметки до выхода из функции получает это название при любом return.
 // LoopStatScope mark(F("часы")); в начале функции

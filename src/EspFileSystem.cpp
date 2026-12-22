@@ -70,13 +70,36 @@ bool reloadSettings()
     return loadSettings();
 }
 
+String valuesFilePath()
+{
+    return FileFS.exists(F(VALUES_OLD_FILE)) ? String(F(VALUES_OLD_FILE)) : String(F(VALUES_FILE));
+}
+
+// Файл на прежнем месте главнее: это значения со старой прошивки или файл, который только что загрузили.
+// Он переносится в папку (Const.h, VALUES_FILE), а удаляется, только когда новый записан и прочитан обратно.
+// Если питание пропадёт на любом шаге, при следующем включении прочитается одна из двух целых копий.
+// Перезаписывать файл на месте без ~tmp нельзя: обвязка LittleFS обрезает его сразу при открытии
+static bool loadValuesFile(String& text)
+{
+    if (FileFS.exists(F(VALUES_OLD_FILE)) && readJsonFile(F(VALUES_OLD_FILE), SETTINGS_MAX_SIZE, text)) {
+        if (writeFile(F(VALUES_FILE), text) == "success" && readFile(F(VALUES_FILE), SETTINGS_MAX_SIZE) == text) {
+            FileFS.remove(F(VALUES_OLD_FILE));
+            SerialPrint("i", F("FS"), F("values.json перенесён в папку /values"));
+        } else {
+            SerialPrint("E", F("FS"), F("values.json не удалось перенести в папку /values, остался на прежнем месте"));
+        }
+        return true;
+    }
+    return readJsonFile(F(VALUES_FILE), SETTINGS_MAX_SIZE, text);
+}
+
 void globalVarsSync()
 {
     loadSettings();
 
     String text;
     unsavedValues.clear();  // перед чтением файла несохранённых значений нет: их записывает saveValuesNow()
-    if (readJsonFile(F("values.json"), SETTINGS_MAX_SIZE, text)) valuesFlashJson = std::move(text);
+    if (loadValuesFile(text)) valuesFlashJson = std::move(text);
     if (!valuesFlashJson.startsWith("{")) valuesFlashJson = "{}";
     valuesSavedHash = hashFNV1a(valuesFlashJson);
 }
@@ -168,7 +191,7 @@ void syncValuesFlashJson()
     }
     valuesSavedAt = millis();
     // если записать не удалось, признак остаётся и попытка повторится
-    if (writeFile(F("values.json"), valuesFlashJson) != "success") return;
+    if (writeFile(F(VALUES_FILE), valuesFlashJson) != "success") return;
     valuesSavedHash = hash;
     needSaveValues = false;
 }

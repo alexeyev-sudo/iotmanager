@@ -32,6 +32,11 @@ static String mqttStateText(int state) {
 static bool mqttWasConnected = false;    // связь была, её пропажу ещё не записали
 static unsigned long mqttConnectedAt = 0;  // когда подключились
 static bool mqttClosedByUs = false;        // сообщение ушло не целиком, и соединение закрыла сама плата
+static String mqttBrokenWhat;              // какое: топик без префикса платы и длина
+static size_t mqttRxPeak = 0;              // сколько байт от брокера больше всего ждало прочтения, с запуска
+
+// Пока цикл стоит, входящие сообщения копятся в памяти сетевого стека. Сколько их бывало: для записи «Мало памяти»
+size_t mqttRxBacklogPeak() { return mqttRxPeak; }
 
 // Полное обновление по команде HELLO: по одному сообщению за проход loop(), см. MQTT_KEEPALIVE_S в Const.h
 enum FullUpdateStage : uint8_t { FU_IDLE, FU_WIDGETS, FU_STATUS, FU_CHARTS };
@@ -57,11 +62,18 @@ static void mqttLostReport() {
     } else {
         s += F("пропал Wi-Fi");
     }
-    if (mqttClosedByUs) s += F(", сообщение ушло не целиком, соединение закрыла плата");
+    if (mqttClosedByUs) {
+        s += F(", сообщение ");
+        s += mqttBrokenWhat;
+        s += F(" ушло не целиком, соединение закрыла плата");
+    }
     s += F("; была на связи ");
     s += prettyMillis(millis() - mqttConnectedAt);
     s += F("; самая долгая остановка цикла за это время ");
     s += loopStatSince();
+    s += F("; от брокера ждало прочтения до ");
+    s += String(mqttRxPeak);
+    s += F(" байт");
     if (wifi) {
         s += F("; Wi-Fi ");
         s += String(WiFi.RSSI());
@@ -131,6 +143,8 @@ void mqttLoop() {
         mqttLostReport();
         return;
     }
+    size_t waiting = espClient.available();
+    if (waiting > mqttRxPeak) mqttRxPeak = waiting;
     mqtt.loop();
     if (fuStage != FU_IDLE && mqtt.connected()) fullUpdateStep();
 }
@@ -443,9 +457,15 @@ static bool publishBegin(const String& topic, size_t length, bool retained) {
     return mqtt.beginPublish(topic.c_str(), length, retained);
 }
 
-// Сообщение ушло не целиком: брокер примет следующие пакеты за его продолжение, соединение нужно начать заново
-static void publishBroken() {
-    SerialPrint("E", F("MQTT"), F("message sent partially, reconnect"));
+// Сообщение ушло не целиком: брокер примет следующие пакеты за его продолжение, соединение нужно начать заново.
+// Обычно это слабый Wi-Fi: сеть не принимала данные дольше времени ожидания espClient (3,5 с)
+static void publishBroken(const String& topic, size_t length) {
+    String prefix = mqttRootDevice + "/";
+    mqttBrokenWhat = topic.startsWith(prefix) ? topic.substring(prefix.length()) : topic;
+    mqttBrokenWhat += F(" (");
+    mqttBrokenWhat += String(length);
+    mqttBrokenWhat += F(" байт)");
+    SerialPrint("E", F("MQTT"), String(F("message sent partially, reconnect: ")) + mqttBrokenWhat);
     mqttClosedByUs = true;
     espClient.stop();
 }
@@ -455,12 +475,12 @@ boolean publish(const String& topic, const String& data, bool retained) {
     if (MQTT_MAX_HEADER_SIZE + 2 + topic.length() + data.length() <= mqtt.getBufferSize()) {
         if (!mqtt.connected()) return false;
         if (mqtt.publish(topic.c_str(), (const uint8_t*)data.c_str(), data.length(), retained)) return true;
-        publishBroken();  // в буфер сообщение помещалось, значит, оборвалось при отправке
+        publishBroken(topic, data.length());  // в буфер сообщение помещалось, значит, оборвалось при отправке
         return false;
     }
     if (!publishBegin(topic, data.length(), retained)) return false;
     if (mqtt.write((const uint8_t*)data.c_str(), data.length()) != data.length()) {
-        publishBroken();
+        publishBroken(topic, data.length());
         return false;
     }
     return mqtt.endPublish();
@@ -638,7 +658,7 @@ bool publishChartFileToMqtt(String path, String id, int maxCount) {
     configFile.close();
     ok = ok && mqtt.write((const uint8_t*)tail, strlen(tail)) == strlen(tail);
     if (!ok) {
-        publishBroken();
+        publishBroken(mqttRootDevice + "/" + id + "/status", total);
         return false;
     }
     return mqtt.endPublish();
@@ -657,7 +677,8 @@ void handleMqttStatus(bool send, int state) {
     }
     String stateStr = getStateStr(state);
     // Serial.println(stateStr);
-    jsonWriteStr_(errorsHeapJson, F("mqtt"), stateStr);
+    // проверка идёт каждые 20 с: разбирать и собирать заново весь errorsHeapJson ради того же значения незачем
+    if (jsonReadStr(errorsHeapJson, F("mqtt"), false) != stateStr) jsonWriteStr_(errorsHeapJson, F("mqtt"), stateStr);
     if (!send) sendStringToWs("errors", errorsHeapJson, -1);
 }
 

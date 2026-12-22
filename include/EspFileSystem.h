@@ -57,6 +57,7 @@ extern void settingsAccepted();   // настройки в памяти полу
 extern void syncValuesFlashJson();   // записать значения элементов, если они отличаются от уже записанных
 extern void saveValuesNow();       // записать несохранённые значения сразу, вызывать перед перезагрузкой
 extern void saveValuesByTimer();   // записать несохранённые значения, но не чаще VALUES_SAVE_INTERVAL_MS
+extern String valuesFilePath();    // где сейчас лежат значения: VALUES_OLD_FILE, если он ещё не перенесён, иначе VALUES_FILE
 
 extern const String getChipId();
 extern void setChipId();

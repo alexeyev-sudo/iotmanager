@@ -39,6 +39,10 @@ OWN_AP = "192.168.4.1"  # адрес устройства в его собств
 # Делится на 17, потому что от остатка зависит, когда LittleFS перенесёт каталог на другое место
 NEWEST = 17 * 60000000
 USER_FILES = ["/settings.json", "/config.json", "/layout.json", "/scenario.txt", "/values.json"]
+# Новая прошивка держит значения в /values/values.json, а по адресу /values.json отдаёт и удаляет этот файл.
+# Здесь он везде называется /values.json: копии и образ одинаковы для старой и новой прошивки, а файл из корня
+# новая прошивка при включении сама переносит в папку
+VALUES_IN_FOLDER = "/values/values.json"
 # эти слова есть в самом ядре прошивки: включён ли модуль, по ним не понять, поэтому смотрим ещё и в myProfile.json
 CORE_WORDS = {"ExternalMQTT", "LogingDaily", "SysExt", "Telegram", "U", "I"}
 NETWORK_KEYS = ["name", "routerssid", "routerpass", "apssid", "appass", "weblogin", "webpass", "hidemenu", "timezone", "ntp",
@@ -425,6 +429,13 @@ class Device:
                 time.sleep(2)
 
     def list(self, folder="/"):
+        files = self.list_folder(folder)
+        if folder == "/" and VALUES_IN_FOLDER in files:
+            size = files.pop(VALUES_IN_FOLDER)
+            files.setdefault("/values.json", size)  # если есть оба, плата возьмёт файл из корня
+        return files
+
+    def list_folder(self, folder):
         code, body = self.ask("GET", "/list?dir=" + folder)
         if code != 200:
             raise Stop("Устройство не отдаёт список файлов (код %d)" % code)
@@ -436,7 +447,7 @@ class Device:
         for item in items:
             path = folder.rstrip("/") + "/" + item["name"].lstrip("/").split("/")[-1]
             if item["type"] == "dir":
-                files.update(self.list(path))
+                files.update(self.list_folder(path))
             else:
                 files[path] = int(item.get("size", 0))
         return files

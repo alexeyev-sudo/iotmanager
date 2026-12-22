@@ -25,6 +25,7 @@ boolean publishEvent(const String& topic, const String& data);
 void mqttSubscribeExternal(String topic, bool usePrefix = false);
 
 bool publishChartFileToMqtt(String path, String id, int maxCount);
+size_t mqttRxBacklogPeak();  // сколько байт от брокера больше всего ждало прочтения, с запуска
 
 void publishWidgets();
 

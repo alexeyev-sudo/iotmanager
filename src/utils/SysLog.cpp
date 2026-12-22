@@ -9,6 +9,12 @@
 #include "utils/SysConfig.h"
 #include "utils/WiFiUtils.h"
 #include "WsServer.h"
+#include "MqttClient.h"
+
+// Одинаковые долгие остановки не должны занимать все записи диагностики (DIAG_RECORDS_MAX): первые
+// DIAG_SLOW_RECORDS пишутся по одной, следующие считаются и раз в DIAG_SLOW_SUMMARY_MS уходят одной строкой
+#define DIAG_SLOW_RECORDS 3
+#define DIAG_SLOW_SUMMARY_MS (6UL * 3600 * 1000)
 
 #define SYSLOG_TMP "/syslog.tmp"
 #define SYSLOG_ALIVE "/alive.txt"  // последняя отметка "работает", переписывается целиком
@@ -189,19 +195,60 @@ void sysLogLoop() {
     }
     if (!lowSaid && heapStatMinValue() < SYSLOG_LOW_HEAP) {
         lowSaid = true;
-        sysLog(String(F("Мало памяти: ")) + heapStatMin());
+        String s = F("Мало памяти: ");
+        s += heapStatMin();
+        s += F("; сейчас свободно ");
+        s += prettyBytes(ESP.getFreeHeap());
+#if defined(ESP8266)
+        s += F(", самый большой кусок ");
+        s += prettyBytes(ESP.getMaxFreeBlockSize());
+#elif defined(ESP32)
+        s += F(", самый большой кусок ");
+        s += prettyBytes(ESP.getMaxAllocHeap());
+#endif
+        s += F(", страниц открыто ");
+        s += String(getNumWSClients());
+        s += F(", от MQTT ждало прочтения до ");
+        s += String(mqttRxBacklogPeak());
+        s += F(" байт");
+        sysLog(s);
     }
     // Долгая остановка замечена посреди цикла, а пишем здесь, в начале следующего: запись во flash сама занимает время
-    String slow;
-    if (loopStatSlowTake(slow)) {
-        slow = String(F("Долгая остановка цикла: ")) + slow;
-        slow += F(", страниц открыто ");
-        slow += String(getNumWSClients());
-        slow += F(", Wi-Fi ");
-        slow += isNetworkActive() ? String(WiFi.RSSI()) + F(" dBm") : String(F("нет"));
-        slow += F(", свободно ");
-        slow += prettyBytes(ESP.getFreeHeap());
-        sysLogDiag(slow);
+    static uint8_t slowWritten = 0;
+    static uint16_t slowMore = 0;              // сколько остановок не записано по одной
+    static unsigned long slowMoreMax = 0, slowSummaryAt = 0;
+    static String slowMoreName;
+    unsigned long slowMs;
+    String slowName;
+    if (loopStatSlowTake(slowMs, slowName)) {
+        if (slowWritten < DIAG_SLOW_RECORDS) {
+            slowWritten++;
+            slowSummaryAt = now;
+            String slow = String(F("Долгая остановка цикла: ")) + loopStatText(slowMs, slowName);
+            slow += F(", страниц открыто ");
+            slow += String(getNumWSClients());
+            slow += F(", Wi-Fi ");
+            slow += isNetworkActive() ? String(WiFi.RSSI()) + F(" dBm") : String(F("нет"));
+            slow += F(", свободно ");
+            slow += prettyBytes(ESP.getFreeHeap());
+            sysLogDiag(slow);
+        } else {
+            slowMore++;
+            if (slowMs > slowMoreMax) {
+                slowMoreMax = slowMs;
+                slowMoreName = slowName;
+            }
+        }
+    }
+    if (slowMore && now - slowSummaryAt >= DIAG_SLOW_SUMMARY_MS) {
+        String s = String(F("Долгих остановок цикла за ")) + prettyMillis(now - slowSummaryAt) + F(" ещё ") + String(slowMore);
+        s += F(", самая долгая ");
+        s += loopStatText(slowMoreMax, slowMoreName);
+        sysLogDiag(s);
+        slowSummaryAt = now;
+        slowMore = 0;
+        slowMoreMax = 0;
+        slowMoreName = String();
     }
     if (now - alive >= (alive ? SYSLOG_ALIVE_MS : SYSLOG_ALIVE_FIRST_MS)) {
         alive = now;

@@ -662,6 +662,8 @@ bool handleFileRead(String path) {
 #endif
     }
 
+    // прежний адрес файла значений: его спрашивают UpdateDevices и старые страницы
+    if (path == F(VALUES_OLD_FILE) && !FileFS.exists(path)) path = F(VALUES_FILE);
     if (!FileFS.exists(path)) {
         // File not found, try gzip version
         path = path + ".gz";
@@ -730,7 +732,7 @@ static bool roomForCopy(size_t size) {
 // и связь оборвётся, он пропадёт. Файлы интерфейса можно загрузить заново, их при нехватке места пишем на месте
 static bool precious(const String& path) {
     return path == F("/settings.json") || path == F("/config.json") || path == F("/scenario.txt") || path == F("/layout.json") ||
-           path == F("/values.json") || (path.startsWith(F("/dash")) && path.endsWith(F(".json")));
+           path == F(VALUES_OLD_FILE) || path == F(VALUES_FILE) || (path.startsWith(F("/dash")) && path.endsWith(F(".json")));
 }
 
 // settings.json, который плата не сможет прочитать, оставил бы её без сети
@@ -884,6 +886,12 @@ void handleFileDelete() {
     }
     #endif
     //    DBG_OUTPUT_PORT.println(String("handleFileDelete: ") + path);
+    // по прежнему адресу значения удаляют UpdateDevices и старые страницы: удаляем и файл в папке
+    if (path == F(VALUES_OLD_FILE) && FileFS.exists(F(VALUES_FILE))) {
+        wsFileChanging("");
+        FileFS.remove(F(VALUES_FILE));
+        if (!FileFS.exists(path)) return replyOKWithMsg("/");
+    }
     if (!FileFS.exists(path)) {
         return replyNotFound(FPSTR(FILE_NOT_FOUND));
     }

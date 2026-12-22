@@ -156,9 +156,12 @@ void loopStatSinceReset() {
 
 String loopStatSince() { return statText(sinceMax, sinceName); }
 
-bool loopStatSlowTake(String& text) {
+String loopStatText(unsigned long ms, const String& name) { return statText(ms, name); }
+
+bool loopStatSlowTake(unsigned long& ms, String& name) {
     if (!slowMs) return false;
-    text = statText(slowMs, slowName);
+    ms = slowMs;
+    name = slowName;
     slowMs = 0;
     slowName = String();
     return true;
