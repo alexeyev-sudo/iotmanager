@@ -919,6 +919,12 @@ uint8_t getNumAPClients()
   return WiFi.softAPgetStationNum();
 }
 
+String rssiText()
+{
+  int rssi = isNetworkActive() ? WiFi.RSSI() : 0;  // когда связь только что пропала, ядро отвечает 31
+  return rssi < 0 ? String(rssi) + F(" dBm") : String(F("нет"));
+}
+
 uint8_t RSSIquality()
 {
   uint8_t res = 0;

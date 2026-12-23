@@ -124,6 +124,10 @@ class IoTItem {
     virtual void clearHistory();
     virtual void setTodayDate();
 
+    // MQTT: сеть не принимала данные, и это не ушло. Отправит mqttLoop(), когда появится место, с самым свежим значением
+    enum MqttLate : uint8_t { LATE_STATUS = 1, LATE_EVENT = 2 };
+    uint8_t mqttLate = 0;
+
     void forgetSentStatus() { _sentAt = 0; }  // следующее значение отправить в MQTT и WS, даже если оно не изменилось
 
     bool isTracking(IoTItem* item);    // проверка на отслеживание

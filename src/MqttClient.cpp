@@ -2,6 +2,7 @@
 #include "classes/IoTDiscovery.h"
 #include "utils/LoopStat.h"
 #include "utils/SysLog.h"
+#include "utils/WiFiLog.h"
 
 // Попытка подключения к недоступному брокеру останавливает плату на несколько секунд,
 // поэтому после каждой неудачи ждём дольше: 20, 40, 80, 160 с и далее 5 минут
@@ -31,8 +32,21 @@ static String mqttStateText(int state) {
 
 static bool mqttWasConnected = false;    // связь была, её пропажу ещё не записали
 static unsigned long mqttConnectedAt = 0;  // когда подключились
-static bool mqttClosedByUs = false;        // сообщение ушло не целиком, и соединение закрыла сама плата
-static String mqttBrokenWhat;              // какое: топик без префикса платы и длина
+static bool mqttClosedByUs = false;        // соединение закрыла сама плата
+static String mqttBrokenWhat;              // почему
+static uint16_t mqttLateCount = 0;         // сколько сообщений пришлось отложить за это соединение
+static bool mqttLateAny = false;           // у какого-то элемента есть отложенное
+static bool mqttQueueFull = false;         // место в буфере есть, а сообщение сеть не приняла
+static unsigned long mqttQueueFullAt = 0;
+static unsigned long mqttStuckSince = 0;   // с какого времени данные не уходят
+static void sendLate();
+static bool mqttStuck(size_t room);
+static size_t mqttRoom();
+#define MQTT_ROOM_MIN 256   // меньше свободного места в буфере соединения - отложенное не отправляем
+#define MQTT_ROOM_FULL 512  // то же для полного обновления: сообщения с виджетами длиннее
+#define MQTT_NOWAIT_MS 20   // место есть, но сеть не приняла сообщение сразу
+#define MQTT_FULL_RETRY_MS 500  // после этого пробуем не чаще
+#define MQTT_WRITE_MS 3500  // сколько ждать места остальным сообщениям: виджеты, графики, отправка из сценария
 static size_t mqttRxPeak = 0;              // сколько байт от брокера больше всего ждало прочтения, с запуска
 
 // Пока цикл стоит, входящие сообщения копятся в памяти сетевого стека. Сколько их бывало: для записи «Мало памяти»
@@ -63,9 +77,9 @@ static void mqttLostReport() {
         s += F("пропал Wi-Fi");
     }
     if (mqttClosedByUs) {
-        s += F(", сообщение ");
+        s += F(", ");
         s += mqttBrokenWhat;
-        s += F(" ушло не целиком, соединение закрыла плата");
+        s += F(", соединение закрыла плата");
     }
     s += F("; была на связи ");
     s += prettyMillis(millis() - mqttConnectedAt);
@@ -74,10 +88,13 @@ static void mqttLostReport() {
     s += F("; от брокера ждало прочтения до ");
     s += String(mqttRxPeak);
     s += F(" байт");
+    if (mqttLateCount) {
+        s += F("; отложено сообщений ");
+        s += String(mqttLateCount);
+    }
     if (wifi) {
         s += F("; Wi-Fi ");
-        s += String(WiFi.RSSI());
-        s += F(" dBm");
+        s += rssiText();
     }
     SerialPrint("E", F("MQTT"), s);
     sysLogDiag(s);
@@ -98,7 +115,7 @@ void mqttInit() {
 #elif defined(ESP32) || defined(LIBRETINY)
     espClient.setTimeout(4);  // здесь это секунды
 #else
-    espClient.setTimeout(3500);
+    espClient.setTimeout(MQTT_WRITE_MS);
 #endif
     mqtt.setSocketTimeout(5);
     mqtt.setKeepAlive(MQTT_KEEPALIVE_S);
@@ -145,8 +162,12 @@ void mqttLoop() {
     }
     size_t waiting = espClient.available();
     if (waiting > mqttRxPeak) mqttRxPeak = waiting;
-    mqtt.loop();
-    if (fuStage != FU_IDLE && mqtt.connected()) fullUpdateStep();
+    size_t room = mqttRoom();
+    if (mqttStuck(room)) return;
+    if (waiting || room >= MQTT_ROOM_MIN) mqtt.loop();  // иначе проверка связи (ping) ждала бы места в буфере
+    if (!mqtt.connected()) return;
+    if (fuStage == FU_IDLE) sendLate();
+    else if (room >= MQTT_ROOM_FULL) fullUpdateStep();
 }
 
 // Память по шагам подключения: на каком шаге её становится мало. В журнал на странице - всегда, в системный журнал -
@@ -261,6 +282,11 @@ boolean mqttConnect() {
             mqttWasConnected = true;
             mqttConnectedAt = millis();
             mqttClosedByUs = false;
+            mqttLateCount = 0;
+            mqttQueueFull = false;
+            mqttStuckSince = 0;
+            // события прошлого соединения устарели: другая плата приняла бы их за новые. Значения отправим
+            for (auto item : IoTItems) item->mqttLate &= ~IoTItem::LATE_EVENT;
             loopStatSinceReset();
             handleMqttStatus(true);
             //   setLedStatus(LED_OFF);
@@ -461,11 +487,12 @@ static bool publishBegin(const String& topic, size_t length, bool retained) {
 // Обычно это слабый Wi-Fi: сеть не принимала данные дольше времени ожидания espClient (3,5 с)
 static void publishBroken(const String& topic, size_t length) {
     String prefix = mqttRootDevice + "/";
-    mqttBrokenWhat = topic.startsWith(prefix) ? topic.substring(prefix.length()) : topic;
+    mqttBrokenWhat = F("сообщение ");
+    mqttBrokenWhat += topic.startsWith(prefix) ? topic.substring(prefix.length()) : topic;
     mqttBrokenWhat += F(" (");
     mqttBrokenWhat += String(length);
-    mqttBrokenWhat += F(" байт)");
-    SerialPrint("E", F("MQTT"), String(F("message sent partially, reconnect: ")) + mqttBrokenWhat);
+    mqttBrokenWhat += F(" байт) ушло не целиком");
+    SerialPrint("E", F("MQTT"), mqttBrokenWhat);
     mqttClosedByUs = true;
     espClient.stop();
 }
@@ -484,6 +511,115 @@ boolean publish(const String& topic, const String& data, bool retained) {
         return false;
     }
     return mqtt.endPublish();
+}
+
+// ---------------------------------------------------------------------------
+// Отправка без ожидания: значения и события элементов
+// ---------------------------------------------------------------------------
+
+// Сколько байт сеть примет сразу
+static size_t mqttRoom() {
+#if defined(ESP8266)
+    return espClient.availableForWrite();
+#elif defined(ESP32)
+    // сколько именно, здесь не узнать, только есть ли место
+    int fd = espClient.fd();
+    if (fd < 0) return 0;
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    timeval none = {0, 0};
+    return select(fd + 1, nullptr, &set, nullptr, &none) > 0 ? 1024 : 0;
+#else
+    return 1024;
+#endif
+}
+
+// false - сообщение не ушло, соединение при этом цело: часть сообщения уйти не могла, места хватало на всё
+static bool publishNow(const String& topic, const String& data) {
+    size_t size = MQTT_MAX_HEADER_SIZE + 2 + topic.length() + data.length();
+    if (!mqtt.connected()) return false;
+    if (size > mqtt.getBufferSize()) return mqttRoom() >= MQTT_ROOM_FULL && publish(topic, data);  // длинное уходит по частям
+    if (mqttRoom() < size) return false;
+    if (mqttQueueFull && millis() - mqttQueueFullAt < MQTT_FULL_RETRY_MS) return false;
+#ifdef ESP8266
+    espClient.setTimeout(MQTT_NOWAIT_MS);
+#endif
+    bool ok = mqtt.publish(topic.c_str(), (const uint8_t*)data.c_str(), data.length());
+#ifdef ESP8266
+    espClient.setTimeout(MQTT_WRITE_MS);
+#else
+    if (!ok) publishBroken(topic, data.length());
+#endif
+    mqttQueueFull = !ok;
+    if (!ok) mqttQueueFullAt = millis();
+    return ok;
+}
+
+static bool sendStatus(const String& id, const String& value) {
+    if (!mqtt.connected()) return false;  // не тратим память на сообщение, которое некуда отправить
+    String json;
+    json.reserve(value.length() + 16);
+    json += F("{\"status\":");
+    jsonAppendString(json, value);
+    json += '}';
+    return publishNow(mqttRootDevice + "/" + id + "/status", json);
+}
+
+static void markLate(const String& id, uint8_t what) {
+    IoTItem* item = findIoTItem(id);
+    if (!item) return;
+    item->mqttLate |= what;
+    mqttLateAny = true;
+    if (mqtt.connected() && mqttLateCount < 0xFFFF) mqttLateCount++;
+}
+
+// Одно отложенное сообщение за проход loop(). Элементы по очереди, чтобы частые не оттесняли остальных
+static void sendLate() {
+    static size_t last = 0;
+    if (!mqttLateAny || mqttRoom() < MQTT_ROOM_MIN) return;
+    IoTItem* item = nullptr;
+    size_t i = 0, at = 0;
+    for (auto one : IoTItems) {
+        if (one->mqttLate && (!item || (at <= last && i > last))) {
+            item = one;
+            at = i;
+        }
+        i++;
+    }
+    if (!item) {
+        mqttLateAny = false;
+        return;
+    }
+    last = at;
+    if (item->mqttLate & IoTItem::LATE_STATUS) {
+        if (sendStatus(item->getID(), item->getValue())) item->mqttLate &= ~IoTItem::LATE_STATUS;
+        return;
+    }
+    String json;
+    item->getNetEvent(json);
+    if (publishNow(mqttRootDevice + "/" + item->getID() + "/event", json)) item->mqttLate &= ~IoTItem::LATE_EVENT;
+}
+
+// Данные не уходят дольше MQTT_STUCK_MS: закрываем соединение, проверка MQTT откроет новое
+static bool mqttStuck(size_t room) {
+    static size_t lastRoom = 0;
+    if (room >= MQTT_ROOM_MIN && !mqttQueueFull) {
+        mqttStuckSince = 0;
+    } else if (!mqttStuckSince || room > lastRoom) {  // места прибавилось: сеть хоть медленно, но принимает
+        mqttStuckSince = timeMark();
+    } else if (millis() - mqttStuckSince >= MQTT_STUCK_MS) {
+        mqttStuckSince = 0;
+        mqttQueueFull = false;
+        mqttBrokenWhat = F("данные не уходили ");
+        mqttBrokenWhat += String(MQTT_STUCK_MS / 1000);
+        mqttBrokenWhat += F(" с");
+        mqttClosedByUs = true;
+        espClient.stop();
+        return true;
+    }
+    lastRoom = room;
+    return false;
 }
 
 boolean publishData(const String& topic, const String& data) {
@@ -509,14 +645,9 @@ boolean publishStatusMqtt(const String& topic, const String& data) {
     {
         HOMEdDiscovery->publishStatusHOMEd(topic, data);
     }
-    if (!mqtt.connected()) return false;  // не тратим память на сообщение, которое некуда отправить
-    String path = mqttRootDevice + "/" + topic + "/status";
-    String json;
-    json.reserve(data.length() + 16);
-    json += F("{\"status\":");
-    jsonAppendString(json, data);
-    json += '}';
-    return publish(path, json);
+    if (sendStatus(topic, data)) return true;
+    markLate(topic, IoTItem::LATE_STATUS);
+    return false;
 }
 
 boolean publishJsonMqtt(const String& topic, const String& json) {
@@ -525,8 +656,10 @@ boolean publishJsonMqtt(const String& topic, const String& json) {
 }
 
 boolean publishEvent(const String& topic, const String& data) {
-    String path = mqttRootDevice + "/" + topic + "/event";
-    return publish(path, data);
+    if (!mqtt.connected()) return false;
+    if (publishNow(mqttRootDevice + "/" + topic + "/event", data)) return true;
+    if (mqtt.connected()) markLate(topic, IoTItem::LATE_EVENT);
+    return false;
 }
 
 void publishWidgets() {

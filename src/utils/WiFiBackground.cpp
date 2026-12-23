@@ -286,22 +286,14 @@ static void roundFailed() {
     if (failedRounds < 255) failedRounds++;
 }
 
-// Добавить сеть в очередь. Первой идёт та, к которой уже подключались, если она есть в настройках. Когда её там нет
-// (сеть сменили), она остаётся последней: иначе плата вернулась бы в старую сеть вместо новой
-static void enqueue(uint8_t i) {
-    if (i < settingsNets && provenKey && networkKey(i) == provenKey)
-        queue.insert(queue.begin(), i);
-    else
-        queue.push_back(i);
-}
-
-// Пробуем все сети из настроек
+// Пробуем все сети в том порядке, в каком они стоят в настройках, последнюю рабочую - в конце. Проверенную сеть вперёд
+// не ставим: плата, которой вписали сеть поближе, а прежнюю оставили запасной, возвращалась бы в прежнюю
 static void tryAll() {
     loadNetworks();
     settingsKey = readSettingsKey();
     queue.clear();
     for (size_t i = 0; i < ssids.size(); i++) {
-        if (ssids[i] != "") enqueue(i);
+        if (ssids[i] != "") queue.push_back(i);
     }
     if (queue.empty()) {
         SerialPrint("E", F("WIFI"), F("No networks configured"));
@@ -428,7 +420,7 @@ static void finishScan(int count, unsigned long now) {
         for (size_t i = 0; i < ssids.size(); i++) {
             bool visible = false;
             for (int k = 0; k < count && !visible; k++) visible = ssids[i] != "" && WiFi.SSID(k) == ssids[i];
-            if (visible) enqueue(i);
+            if (visible) queue.push_back(i);
         }
         wifiLogScan(count, !queue.empty());
     }
@@ -466,7 +458,7 @@ static void stepConnecting(unsigned long now) {
     unsigned long elapsed = now - attemptAt;
     if (elapsed < 1000) return;  // сразу после начала попытки виден результат прошлой
     wl_status_t status = WiFi.status();
-    bool patient = longAttempt && queuePos == 0;
+    bool patient = longAttempt && (queuePos == 0 || networkKey(queue[queuePos]) == provenKey);
     if (status == WL_CONNECT_FAILED || status == WL_WRONG_PASSWORD) {
         bool proven = networkKey(queue[queuePos]) == provenKey;
         bool insist = patient && proven && now - networkAt < WIFI_LONG_ATTEMPT_MS;

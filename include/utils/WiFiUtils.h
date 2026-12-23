@@ -34,6 +34,7 @@ void ScanAsync();
 
 #endif
 uint8_t RSSIquality();
+String rssiText();  // "-73 dBm" или "нет"
 //extern void wifiSignalInit();
 #ifdef LIBRETINY
 String httpGetString(HTTPClient &http);

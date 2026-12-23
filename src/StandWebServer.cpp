@@ -661,6 +661,7 @@ bool handleFileRead(String path) {
 #ifdef ESP8266
         contentType = mime::getContentType(path);
 #endif
+        if (contentType == F("text/plain")) contentType += F("; charset=utf-8");  // иначе журнал в браузере нечитаем
     }
 
     // прежний адрес файла значений: его спрашивают UpdateDevices и старые страницы

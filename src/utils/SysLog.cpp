@@ -253,7 +253,7 @@ void sysLogLoop() {
             slow += F(", страниц открыто ");
             slow += String(getNumWSClients());
             slow += F(", Wi-Fi ");
-            slow += isNetworkActive() ? String(WiFi.RSSI()) + F(" dBm") : String(F("нет"));
+            slow += rssiText();
             slow += F(", свободно ");
             slow += prettyBytes(ESP.getFreeHeap());
             sysLogDiag(slow);
