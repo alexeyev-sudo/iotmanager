@@ -9,6 +9,9 @@
 Кнопка «Прошить по проводу…» собирает прошивку и записывает её в плату, подключённую по USB. Для новой платы
 вместе с ней записываются файлы из папки data_svelte: интерфейс, настройки и конфигурация.
 
+Кнопка «Папка для флешки…» складывает в одну папку готовые прошивки и программу обновления, чтобы обновлять
+устройства с другого компьютера. Настроек и паролей в этой папке нет.
+
 Модули ищутся сами по файлам src/modules/*/*/modinfo.json. Файлы проекта создаёт PrepareProject.py, прошивку собирает
 PlatformIO, он ставится вместе с расширением PlatformIO IDE для VS Code.
 """
@@ -64,6 +67,31 @@ SILENT = ("Плата не отвечает. Проверьте, что кабе
 WIRE_REASONS = (("PermissionError", BUSY), ("Access is denied", BUSY), ("Отказано в доступе", BUSY),
                 ("FileNotFoundError", GONE), ("cannot find the file", GONE), ("не удается найти", GONE),
                 ("Failed to connect", SILENT), ("Timed out waiting for packet", SILENT), ("Wrong boot mode", SILENT))
+
+
+# Папка для обновления с другого компьютера
+CARRY = "IoTManager-update"
+PRIVATE = {"settings.json", "config.json", "layout.json", "scenario.txt", "values.json", "ota.json", "dev_conf.txt"}  # на платы они не загружаются
+CARRY_HELP = """Обновление устройств IoT Manager с любого компьютера
+
+Компьютер должен быть в одной сети с устройствами.
+
+1. Установите Python 3 с сайта python.org, если его ещё нет.
+2. Скопируйте эту папку на компьютер и откройте в ней UpdateDevices.bat. В Linux и macOS: python3 UpdateDevices.py
+3. Отметьте устройства и нажмите «Обновить отмеченные». Если Windows спросит про доступ к сети, разрешите его.
+
+На время обновления выключите отопление, полив и насосы. Питание устройства не выключайте.
+Если программа пишет, что в прошивке нет нужных модулей, отвечайте «Нет». Соберите прошивку с этими модулями
+в Configurator.bat на основном компьютере и создайте эту папку заново.
+
+С телефона, если на устройстве уже новая прошивка: откройте http://IP-устройства/update и выберите firmware.bin
+из папки firmware, из папки с названием платы этого устройства.
+
+Паролей в этой папке сначала нет. После обновления рядом появится папка device_backups с копиями устройств,
+в них есть пароль Wi-Fi. Не отдавайте её посторонним и не удаляйте, пока не убедитесь, что всё работает.
+
+Готовые прошивки:
+"""
 
 
 class Trouble(Exception):
@@ -277,6 +305,12 @@ class App:
         self.log_box.configure(yscrollcommand=bar.set)
         self.log_box.pack(side="left", fill="both", expand=True)
 
+        state = ttk.Frame(root, padding=(em, 0, em, em // 2))  # своя строка: рядом с кнопками подпись не помещается
+        state.pack(side="bottom", fill="x")
+        self.progress = ttk.Progressbar(state, mode="indeterminate", length=16 * em)
+        self.status = ttk.Label(state)
+        self.status.pack(side="left")
+
         bottom = ttk.Frame(root, padding=em)
         bottom.pack(side="bottom", fill="x")
         self.build_button = ttk.Button(bottom, text="Собрать прошивку", style="Main.TButton", width=22, command=self.build)
@@ -285,9 +319,8 @@ class App:
         self.update_button.pack(side="left", padx=em)
         self.wire_button = ttk.Button(bottom, text="Прошить по проводу…", command=self.wire)
         self.wire_button.pack(side="left")
-        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=16 * em)
-        self.status = ttk.Label(bottom)
-        self.status.pack(side="left", padx=em)
+        self.carry_button = ttk.Button(bottom, text="Папка для флешки…", command=self.carry)
+        self.carry_button.pack(side="left", padx=(em, 0))
 
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True, padx=em)
@@ -295,7 +328,7 @@ class App:
         self.notebook.select(1 if self.module_vars else 0)  # сначала модули: настройки нужны только новой плате
 
         root.geometry("%dx%d" % (110 * em, 108 * em))
-        root.minsize(92 * em, 72 * em)
+        root.minsize(110 * em, 72 * em)
         self.log("Выберите плату, отметьте модули и нажмите «Собрать прошивку».")
         self.report(self.new, removed, errors)
         self.refresh()
@@ -340,7 +373,7 @@ class App:
 
     def refresh(self):
         """Привести кнопки и подписи в соответствие с тем, что сейчас можно делать"""
-        for widget in (self.more, self.update_button, self.wire_button):
+        for widget in (self.more, self.update_button, self.wire_button, self.carry_button):
             widget.configure(state="disabled" if self.busy else "normal")
         self.boards.configure(state="disabled" if self.busy else "readonly")
         self.build_button.configure(text="Остановить" if self.busy else "Собрать прошивку")
@@ -360,8 +393,13 @@ class App:
                 return text + ", модули в ней другие"
         except (OSError, ValueError, KeyError):
             pass
-        code = [BASE / "include", BASE / "lib", *(p for p in (BASE / "src").iterdir() if p != MODULES), *(BASE / path for path in ticked)]
-        return text + (", код с тех пор изменился" if any(changed(path) > built for path in code if path.exists()) else "")
+        return text + (", код с тех пор изменился" if self.outdated(built, ticked) else "")
+
+    @staticmethod
+    def outdated(built, modules):
+        """Менялся ли после сборки код ядра или этих модулей"""
+        code = [BASE / "include", BASE / "lib", *(p for p in (BASE / "src").iterdir() if p != MODULES), *(BASE / path for path in modules)]
+        return any(changed(path) > built for path in code if path.exists())
 
     def add_tab(self, title):
         outer = ttk.Frame(self.notebook)
@@ -477,11 +515,11 @@ class App:
         self.rescan()
 
     # --- сборка ------------------------------------------------------------
-    def work(self, job, *values):
+    def work(self, job, *values, log=LOG):
         """Выполнить job в рабочем потоке"""
         def run():
             try:
-                with open(LOG, "w", encoding="utf-8") as self.file:
+                with open(log, "w", encoding="utf-8") as self.file:
                     self.result = job(*values)
             except Trouble as e:
                 self.result = "Остановлено" if self.stopped else "Не получилось"
@@ -751,6 +789,70 @@ class App:
         if self.run([pio, "run", "-e", board, "-t", target, "--upload-port", port], watch, PLATFORMIO_BUILD_DIR=str(WORK / board)):
             raise Trouble(wire_reason(list(lines), port))
         self.say(done_text)
+
+    # --- папка для другого компьютера ------------------------------------------
+    def carry(self):
+        """Собрать папку, из которой устройства обновляют на компьютере без этого проекта"""
+        if not any(READY.glob("*/firmware.bin")):
+            self.warn("Готовых прошивок ещё нет. Выберите плату и нажмите «Собрать прошивку».")
+            return
+        chosen = filedialog.askdirectory(title="Куда положить папку " + CARRY + " (например, флешка)", parent=self.root)
+        if not chosen:
+            return
+        target = Path(chosen).resolve()
+        if target.name != CARRY:  # могли выбрать саму папку, сделанную в прошлый раз
+            target /= CARRY
+        if target == BASE:
+            self.warn("Это папка самого проекта. Выберите другое место.")
+            return
+        self.log("\n--- Папка для флешки ---")
+        self.work(self.carry_job, target, log=os.devnull)
+
+    def carry_job(self, target):
+        self.stage = "Копирую"
+        files = {name: BASE / name for name in ("UpdateDevices.py", "UpdateDevices.bat")}  # путь в папке -> откуда
+        for path in WEB.rglob("*"):
+            name = path.relative_to(WEB).as_posix()
+            if path.is_file() and name not in PRIVATE:
+                files["data_svelte/" + name] = path
+        for path in MODULES.rglob("modinfo.json"):  # по ним программа обновления узнаёт, какие модули выключены
+            files[path.relative_to(BASE).as_posix()] = path
+        lines = []
+        for path in sorted(READY.glob("*/firmware.bin")):
+            board, built = path.parent.name, path.stat().st_mtime
+            for name in ("firmware.bin", "items.json", "flashProfile.json"):
+                if (path.parent / name).is_file():
+                    files[f"firmware/{board}/{name}"] = path.parent / name
+            try:
+                modules = json.loads((path.parent / "flashProfile.json").read_text(encoding="utf-8-sig"))["modules"]
+                active = [m["path"] for items in modules.values() for m in items if m["active"]]
+            except (OSError, ValueError, KeyError):
+                active = []
+            lines.append(f"{board} от {date(built)}")
+            self.say(lines[-1] + (". Код с тех пор изменился: лучше собрать её заново" if self.outdated(built, active) else ""))
+            lines.append("    модули: " + ", ".join(sorted(path.split("/")[-1] for path in active)))
+
+        temp = target / "new.tmp"
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            # всё из data_svelte уходит на платы, поэтому лишнее от прошлого раза убираем. device_backups не трогаем
+            for folder in ("data_svelte", "firmware"):
+                for path in list((target / folder).rglob("*")):
+                    if path.is_file() and path.relative_to(target).as_posix() not in files:
+                        path.unlink()
+            for name, source in files.items():
+                if self.stopped:
+                    raise Trouble("Копирование остановлено")
+                (target / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, temp)
+                shutil.copystat(source, temp)  # по времени файла программа показывает, когда собрана прошивка
+                replace(temp, target / name)
+            (target / "Как обновить.txt").write_text(CARRY_HELP + "\n".join(lines) + "\n", encoding="utf-8-sig")
+        except OSError as e:
+            raise Trouble(f"Не удалось записать папку {target}.\n\n{e.strerror or e}")
+        self.say(f"ГОТОВО. {target}\nНа другом компьютере нужен только Python 3. Что делать, написано в файле «Как обновить.txt».")
+        self.post(open_path, target)
+        return "Папка готова"
 
     def stop(self):
         self.stopped = True
