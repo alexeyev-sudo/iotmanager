@@ -13,6 +13,7 @@
 #define SAFE_START_RETRY_MS 600000UL   // через столько безопасный запуск сам сменится обычным, если страница не открыта
 #define SAFE_START_RETRY_MAX_MS 3600000UL  // то же, если страница открыта
 #define LOOP_WATCH_S 180
+#define SAFE_CRASH_CALLS 8
 
 void safeStartInit();           // в начале setup()
 bool safeStartActive();         // плата запущена без конфигурации и сценария
@@ -40,5 +41,12 @@ struct SafePrev {
     uint32_t uptime = 0;   // сколько проработала, с
     uint32_t heapMin = 0;  // наименьший остаток памяти
     char stage[32] = {0};  // чем была занята при сбое; "#id" - элемент
+    // Только ESP8266, если был сбой программы. По адресам и файлу firmware.elf той же сборки видно, где он случился
+    uint32_t crash = 0;    // причина по версии ядра, 0 - сбоя не было
+    bool background = false;  // сбой в системной части (сеть, таймеры), а не в основном цикле
+    uint32_t calls[SAFE_CRASH_CALLS] = {0};  // откуда вызвано, от места сбоя наружу
+    uint32_t crashHeap = 0;   // сколько памяти было свободно
+    uint32_t failSize = 0;    // последний кусок памяти, который не удалось получить, и кто его просил
+    uint32_t failAddr = 0;
 };
 const SafePrev& safeStartPrev();

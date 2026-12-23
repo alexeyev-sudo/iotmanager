@@ -122,6 +122,8 @@ void sysLogBoot() {
     const SafePrev& p = safeStartPrev();
     String s = F("Запуск, прошивка ");
     s += String(FIRMWARE_VERSION);
+    s += F(" от ");
+    s += jsonReadStr(errorsHeapJson, F("bt"), false);  // по дате находится firmware.elf этой сборки
     s += F(". Причина: ");
 #ifdef ESP8266
     const rst_info* ri = ESP.getResetInfoPtr();
@@ -170,6 +172,29 @@ void sysLogBoot() {
             s += p.stage;
         }
     }
+#ifdef ESP8266
+    if (p.crash) {
+        if (p.crash == 254) s += p.failSize ? F(". Программа остановлена ядром, похоже, из-за нехватки памяти") : F(". Программа остановлена ядром");
+        else if (p.crash == 253) s += F(". Переполнение стека");
+        s += F(". Место сбоя");
+        s += p.background ? F(" (системная часть):") : F(":");
+        char b[16];
+        for (uint8_t i = 0; i < SAFE_CRASH_CALLS && p.calls[i]; i++) {
+            snprintf_P(b, sizeof(b), PSTR(" 0x%08x"), p.calls[i]);
+            s += b;
+        }
+        if (!p.calls[0]) s += F(" не определено");
+        s += F(", свободно было ");
+        s += prettyBytes(p.crashHeap);
+        if (p.failSize) {
+            s += F(", последний отказ в памяти ");
+            s += String(p.failSize);
+            snprintf_P(b, sizeof(b), PSTR(" 0x%08x"), p.failAddr);
+            s += F(" байт");
+            s += b;
+        }
+    }
+#endif
     if (alive.length()) {
         s += F(". Последняя отметка «работает»: ");
         s += alive;

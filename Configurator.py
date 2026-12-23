@@ -653,7 +653,18 @@ class App:
             replace(temp, folder / name)
         shutil.copy2(built, temp)
         replace(temp, target)
+        self.store_map(folder, built.with_suffix(".elf"), target)
         return target
+
+    @staticmethod
+    def store_map(folder, elf, target):
+        """Сохранить firmware.elf: по нему адреса сбоя из журнала платы переводятся в строки программы.
+        Плата может работать и на прежней сборке, поэтому храним пять последних"""
+        if not elf.is_file():
+            return
+        shutil.copy2(elf, folder / "old" / date(target.stat().st_mtime, "%Y-%m-%d_%H-%M-%S.elf"))
+        for extra in sorted((folder / "old").glob("*.elf"))[:-5]:
+            extra.unlink()
 
     # --- прошивка по проводу -------------------------------------------------
     def wire(self):

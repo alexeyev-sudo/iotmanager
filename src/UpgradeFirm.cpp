@@ -268,11 +268,13 @@ struct FileUpdate {
     bool started = false;  // запись во flash началась
     bool fs = false;       // это образ файловой системы, а не программа
     bool packed = false;   // программа сжата, проверить плату нельзя
+    bool freed = false;    // сценарий выгружен, если обновление не состоится, его нужно вернуть
     size_t left = 0;       // сколько байт образа ещё помещается в раздел
     BoardFinder board;
     ImageCheck check;
 };
 static FileUpdate* job = nullptr;
+#define UPDATE_HEAP_MIN 6000  // меньше свободной памяти - прошивку не принимаем
 
 static String updateError() {
     uint8_t code = Update.getError();
@@ -293,6 +295,13 @@ static String startFileUpdate(const uint8_t* data, size_t size) {
         if (data[0] != 0xE9 && data[0] != 0x1F) return F("Это не прошивка и не образ файловой системы");
 #endif
         job->packed = data[0] == 0x1F;
+#ifdef ESP8266
+        // Приём занимает около 6 КБ, а при слабом сигнале ещё и пакеты, пришедшие не по порядку: на загруженной плате
+        // память кончалась, и она аварийно перезагружалась. Сценарий, пока файл принимается, всё равно не выполняется
+        freeMemory();
+        job->freed = true;
+        if (ESP.getFreeHeap() < UPDATE_HEAP_MIN) return F("Не хватает памяти для приёма прошивки. Перезагрузите плату, закройте её страницы и повторите");
+#endif
         if (!Update.begin(job->size, U_FLASH)) return updateError();
     } else {
         uint32_t blockSize, blockCount;
@@ -385,8 +394,10 @@ String fileUpdateEnd(bool aborted) {
             resumeWork();
         }
     }
+    bool resume = job->freed && error != "";
     delete job;
     job = nullptr;
+    if (resume) resumeWork();
     if (error == "") SerialPrint("i", F("Update"), F("file upload done"));
     else SerialPrint("E", F("Update"), error);
     return error;

@@ -16,7 +16,7 @@
 #include <esp_task_wdt.h>
 #endif
 
-#define RTC_MAGIC 0x496F5403UL
+#define RTC_MAGIC 0x496F5404UL  // менять вместе с RtcRecord
 #define RTC_OFFSET 64  // в словах по 4 байта. Первые 32 слова занимает загрузчик при обновлении прошивки
 
 enum RtcFlag : uint32_t {
@@ -33,8 +33,14 @@ struct RtcRecord {
     uint32_t uptime;   // сколько секунд плата работает, обновляется раз в секунду
     uint32_t heapMin;  // наименьший остаток памяти за это время
     char stage[32];    // чем был занят цикл, когда сработал сторож или случился сбой. "#id" - элемент
+    uint32_t crash;    // остальное заполняется только при сбое программы, см. SafePrev. Старший бит crash - background
+    uint32_t calls[SAFE_CRASH_CALLS];
+    uint32_t crashHeap, failSize, failAddr;
     uint32_t check;
 };
+
+static_assert(RTC_OFFSET * 4 + sizeof(RtcRecord) <= 512, "RTC memory is only 512 bytes");
+#define CRASH_BACKGROUND 0x80000000UL
 
 #ifdef ESP32
 RTC_NOINIT_ATTR static RtcRecord rtcMemory;
@@ -117,11 +123,48 @@ static void onLoopWatch() {
     saveRecord();
     ESP.restart();
 }
+extern "C" {
+extern char _irom0_text_start, _irom0_text_end, _text_start, _text_end;
+extern void* umm_last_fail_alloc_addr;
+extern int umm_last_fail_alloc_size;
+}
+
+// Похоже ли число из стека на адрес возврата: перед ним в программе должна стоять команда вызова (call0 или callx0).
+// Иначе в журнал попали бы и случайные числа
+static bool isReturnAddress(uint32_t a) {
+    bool flash = a >= (uint32_t)&_irom0_text_start + 3 && a < (uint32_t)&_irom0_text_end;
+    bool iram = a >= (uint32_t)&_text_start + 3 && a < (uint32_t)&_text_end;
+    if (!flash && !iram) return false;
+    uint8_t op = pgm_read_byte((const void*)(a - 3));
+    if ((op & 0x3F) == 0x05) return true;
+    return op == 0xC0 && (pgm_read_byte((const void*)(a - 2)) & 0xF0) == 0 && pgm_read_byte((const void*)(a - 1)) == 0;
+}
+
+static void saveCalls(uint32_t from, uint32_t to) {
+    uint8_t n = 0;
+    for (uint32_t p = from & ~3UL; p < to && n < SAFE_CRASH_CALLS; p += 4) {
+        uint32_t a = *(const uint32_t*)p;
+        if (isReturnAddress(a) && (!n || record.calls[n - 1] != a)) record.calls[n++] = a;
+    }
+}
+
 // Ядро вызывает это при исключении и срабатывании программного сторожа, перед перезагрузкой.
 // Память RTC переживёт перезагрузку: при следующем запуске системный журнал напишет, чем плата была занята
-extern "C" void custom_crash_callback(struct rst_info*, uint32_t, uint32_t) {
+extern "C" void custom_crash_callback(struct rst_info* info, uint32_t stack, uint32_t stackEnd) {
     stageSave();
-    record.uptime = millis() / 1000;
+    uint32_t uptime = millis() / 1000;
+    if (record.time && uptime > record.uptime) record.time += uptime - record.uptime;  // долгая операция: часы отстали бы на всё её время
+    record.uptime = uptime;
+    record.crash = info->reason ? info->reason : 0x7F;
+    if (stackEnd == 0x3fffffb0) record.crash |= CRASH_BACKGROUND;
+    record.crashHeap = ESP.getFreeHeap();
+    record.failSize = umm_last_fail_alloc_size;
+    record.failAddr = (uint32_t)umm_last_fail_alloc_addr;
+    memset(record.calls, 0, sizeof(record.calls));
+    saveRecord();  // если стек испорчен и разбор его сорвётся, остальное уже сохранено
+    // При исключении ядро кладёт регистры в стек перед этим местом, 0x100 байт. Среди них адрес возврата из функции,
+    // в которой случился сбой: сама она могла его в стек не записать
+    saveCalls(info->reason == REASON_EXCEPTION_RST ? stack - 0x100 : stack, stackEnd);
     saveRecord();
 }
 #endif
@@ -137,6 +180,14 @@ void safeStartInit() {
     prev.heapMin = record.heapMin;
     memcpy(prev.stage, record.stage, sizeof(prev.stage));
     prev.stage[sizeof(prev.stage) - 1] = 0;
+    prev.crash = record.crash & ~CRASH_BACKGROUND;
+    prev.background = record.crash & CRASH_BACKGROUND;
+    memcpy(prev.calls, record.calls, sizeof(prev.calls));
+    prev.crashHeap = record.crashHeap;
+    prev.failSize = record.failSize;
+    prev.failAddr = record.failAddr;
+    record.crash = record.crashHeap = record.failSize = record.failAddr = 0;
+    memset(record.calls, 0, sizeof(record.calls));
     record.uptime = 0;
     record.heapMin = 0;
     memset(record.stage, 0, sizeof(record.stage));
