@@ -1,7 +1,9 @@
 #include "utils/WiFiUtils.h"
+#include "utils/WiFiLog.h"
 #include <vector>
 #if defined(ESP32)
 #include <esp_task_wdt.h>
+#include <esp_wifi.h>
 #endif
 #include "DebugTrace.h"
 #define TRIESONE 20 // количество секунд ожидания подключения к одной сети из несколких
@@ -9,6 +11,7 @@
 #define WRONG_PASS_CLIENT_MS 900000UL  // то же, если к точке доступа кто-то подключен (возможно, исправляет настройки), мс
 #define WRONG_PASS_TRIES 3             // сколько отказов подряд считать ошибкой пароля
 #define TRIES 30    // количество секунд ожидания подключения сети если она одна
+#define WIFI_LAST_FILE "wifi_last.json"  // последняя сеть, к которой плата подключилась
 
 #if defined(esp32_wifirep)
 #include "lwip/lwip_napt.h"
@@ -55,6 +58,25 @@ void readNetworks(std::vector<String> &ssids, std::vector<String> &passwords)
   }
 }
 
+bool readLastNetwork(String &ssid, String &password)
+{
+  String text = FileFS.exists(filepath(F(WIFI_LAST_FILE))) ? readFile(F(WIFI_LAST_FILE), 300) : String();
+  if (!text.startsWith("{") || !jsonRead(text, F("ssid"), ssid, false) || ssid == "") return false;
+  jsonRead(text, F("pass"), password, false);
+  return true;
+}
+
+void writeLastNetwork(const String &ssid, const String &password)
+{
+  String json = F("{\"ssid\":");
+  jsonAppendString(json, ssid);
+  json += F(",\"pass\":");
+  jsonAppendString(json, password);
+  json += '}';
+  if (readFile(F(WIFI_LAST_FILE), 300) == json) return;  // flash не изнашиваем
+  writeFile(F(WIFI_LAST_FILE), json);
+}
+
 #ifdef WIFI_ASYNC
 std::vector<String> _ssidList;
 std::vector<String> _passwordList;
@@ -75,6 +97,131 @@ volatile uint8_t connectionAttempts = 0;
 static volatile uint32_t wifiEvents = 0;
 static unsigned long wifiLostAt = 0;
 
+// Возврат из точки доступа. Каждый поиск роутера обязан чем-то закончиться: подключением или searchFailed().
+// Неудачи считает failedRounds, и после нескольких подряд радио перезапускается целиком, без перезагрузки платы.
+// На ESP8266 то же самое делает WiFiBackground.cpp
+#define WIFI_REFUSAL_S 3                 // не чаще: после отказа ядро пробует ещё раз само
+#define WIFI_PROVEN_REFUSED_ROUNDS 3
+#define WIFI_RETRY_CLIENT_MS 60000UL     // пауза между поисками, если к точке доступа кто-то подключен
+#define WIFI_SETTINGS_DELAY_MS 1500UL    // после сохранения настроек даём уйти ответу браузеру
+#define WIFI_REASON_REFUSED 202
+#define WIFI_BLIND_EVERY 4               // каждый N-й неудачный поиск пробуем подключиться, даже если сети не видно
+#define WIFI_RESTART_ROUNDS 5            // после скольких неудачных кругов подряд перезапускать радио
+#define WIFI_RESTART_ROUNDS_MAX 20       // роутера долго нет: перезапускаем всё реже, чтобы точка доступа не пропадала часто
+#define WIFI_RESTART_CLIENT_MS 900000UL  // если к точке доступа кто-то подключен, откладываем перезапуск, но не дольше
+#define WIFI_RADIO_OFF_MS 1000UL
+#define WIFI_RARE_AFTER_MS 3600000UL     // сети не видно столько времени: роутер, похоже, сломан, и замена может занять дни
+#define WIFI_RETRY_RARE_MS 300000UL      // тогда ищем её реже, а точка доступа почти не прерывается
+#define TRIES_LONG 60                    // первая попытка после перезапуска радио, с
+static bool wifiOnline = false;          // есть адрес от роутера
+static bool retryScan = false;           // ищем роутер, результата ещё нет
+static bool apWrongPass = false;         // круг закончился отказом с непроверенным паролем
+static unsigned long apPauseAt = 0;
+static bool roundRefused = false, provenRefused = false;  // в этом круге отказали: с новым паролем, с проверенным
+static uint8_t provenRefusedRounds = 0;
+static uint8_t refusals = 0, beginAt = 0;
+static uint8_t emptySearches = 0, failedRounds = 0, restartRounds = WIFI_RESTART_ROUNDS;
+static unsigned long restartDueAt = 0, radioOffAt = 0;
+static bool longAttempt = false;
+static bool attemptProven = false;       // к этой сети с этим паролем уже подключались
+static volatile bool wifiRefused = false;  // роутер отказал. По WiFi.status() судить нельзя: отказ остаётся в нём и после WiFi.begin()
+static unsigned long settingsChangedAt = 0;
+static unsigned long seenAt = 0, searchAt = 0;  // когда сеть последний раз была видна и когда её искали
+
+static bool networksConfigured()
+{
+  for (size_t i = 0; i < _ssidList.size(); i++)
+    if (_ssidList[i] != "") return true;
+  return false;
+}
+
+static void loadNetworks()
+{
+  _ssidList.clear();
+  _passwordList.clear();
+  readNetworks(_ssidList, _passwordList);
+}
+
+static void startRound()
+{
+  currentNetwork = 0;
+  connectionAttempts = 0;
+  roundRefused = provenRefused = false;
+  connectToNextNetwork();
+}
+
+static void roundFailed()
+{
+  if (failedRounds < 255) failedRounds++;
+}
+
+static void searchFailed(int count)
+{
+  retryScan = false;
+  wifiLogScan(count, false);
+  loadNetworks();
+  if (!networksConfigured()) return;
+  // поиск не нашёл ничего совсем: скорее всего, он не работает, вслепую пробуем вдвое чаще
+  emptySearches += count > 0 ? 1 : 2;
+  if (emptySearches < WIFI_BLIND_EVERY)
+  {
+    roundFailed();
+    return;
+  }
+  emptySearches = 0;
+  startRound();
+}
+
+static void restartRadio()
+{
+  SerialPrint("i", "WIFI", "restarting radio");
+  wifiLogRadio();
+  failedRounds = 0;
+  restartRounds = min(restartRounds * 2, WIFI_RESTART_ROUNDS_MAX);
+  restartDueAt = 0;
+  emptySearches = 0;
+  retryScan = false;
+  ts.remove(WIFI_SCAN);
+  WiFi.scanDelete();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+  radioOffAt = timeMark();  // дальше - в wifiEventsLoop()
+}
+
+// Каждые 30 секунд, пока включена точка доступа
+static void apTick()
+{
+  if (wifiConnecting || radioOffAt || isNetworkActive()) return;
+  bool client = getNumAPClients() > 0;
+  // Ошибка пароля бывает ложной (например, роутер перезагружается), поэтому поиск сети не прекращаем.
+  // Но пробуем реже, а если к точке доступа кто-то подключен, то ещё реже, чтобы не мешать исправить настройки.
+  // Ждать бесконечно нельзя: телефон, который сам цепляется к точке доступа, не давал бы плате вернуться в сеть
+  if (apWrongPass && millis() - apPauseAt < (client ? WRONG_PASS_CLIENT_MS : WRONG_PASS_RETRY_MS)) return;
+  apWrongPass = false;
+  // Сети давно не видно, или роутер раз за разом не принимает проверенный пароль (похоже, его сменили, и на точке
+  // доступа вводят новый): не мешаем
+  unsigned long pause = client ? WIFI_RETRY_CLIENT_MS : 0;
+  if (millis() - seenAt >= WIFI_RARE_AFTER_MS || (client && provenRefusedRounds >= WIFI_PROVEN_REFUSED_ROUNDS)) pause = WIFI_RETRY_RARE_MS;
+  if (searchAt && millis() - searchAt + 1000 < pause) return;  // задача приходит раз в 30 секунд, не точно
+  if (retryScan)
+  { // за 30 секунд прошлый поиск ничем не закончился
+    searchFailed(-1);
+    return;
+  }
+  if (failedRounds >= restartRounds)
+  {
+    if (client && !restartDueAt) restartDueAt = timeMark();
+    if (!client || millis() - restartDueAt >= WIFI_RESTART_CLIENT_MS)
+    {
+      restartRadio();
+      return;
+    }
+  }
+  searchAt = timeMark();
+  retryScan = true;
+  ScanAsync();
+}
+
 void WiFiEvent(arduino_event_t *event)
 {
   switch (event->event_id)
@@ -91,6 +238,8 @@ void WiFiEvent(arduino_event_t *event)
 #else
   case SYSTEM_EVENT_STA_DISCONNECTED:
 #endif
+    wifiLogReason(event->event_info.wifi_sta_disconnected.reason);
+    if (event->event_info.wifi_sta_disconnected.reason == WIFI_REASON_REFUSED) wifiRefused = true;
     __atomic_or_fetch(&wifiEvents, WIFI_EV_LOST, __ATOMIC_SEQ_CST);
     break;
 #if defined(LIBRETINY) || defined(esp32c6_4mb) || defined(esp32c6_8mb)
@@ -100,6 +249,9 @@ void WiFiEvent(arduino_event_t *event)
 #endif
     __atomic_or_fetch(&wifiEvents, WIFI_EV_SCAN, __ATOMIC_SEQ_CST);
     break;
+  case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+    wifiLogJoined();
+    break;
   default:
     break;
   }
@@ -107,6 +259,22 @@ void WiFiEvent(arduino_event_t *event)
 
 void wifiEventsLoop()
 {
+  wifiLogLoop();
+  if (radioOffAt && millis() - radioOffAt >= WIFI_RADIO_OFF_MS)
+  { // точку доступа пока не включаем: так подключиться проще, как при включении платы
+    radioOffAt = 0;
+    WiFi.mode(WIFI_STA);
+    longAttempt = true;
+    loadNetworks();
+    startRound();
+  }
+  if (settingsChangedAt && millis() - settingsChangedAt >= WIFI_SETTINGS_DELAY_MS)
+  {
+    settingsChangedAt = 0;
+    std::vector<String> ssids, passwords;
+    readNetworks(ssids, passwords);
+    if (!isNetworkActive() && (ssids != _ssidList || passwords != _passwordList)) WiFiUtilsItit();
+  }
   uint32_t ev = __atomic_exchange_n(&wifiEvents, 0, __ATOMIC_SEQ_CST);
   if (ev & WIFI_EV_GOT_IP)
   {
@@ -115,6 +283,17 @@ void wifiEventsLoop()
     // wifiReconnectTicker.detach();
     ts.remove(WIFI_SCAN);
     ts.remove(WIFI_CONN);
+    wifiOnline = true;
+    wifiConnecting = false;
+    currentNetwork = 0;
+    connectionAttempts = 0;
+    retryScan = apWrongPass = longAttempt = false;
+    emptySearches = failedRounds = provenRefusedRounds = 0;
+    restartRounds = WIFI_RESTART_ROUNDS;
+    restartDueAt = 0;
+    seenAt = millis();
+    wifiLogBack();
+    if (WiFi.SSID() != "") writeLastNetwork(WiFi.SSID(), WiFi.psk());
 #ifdef LIBRETINY
     SerialPrint("i", "WIFI", "http://" + ipToString(WiFi.localIP()));
     jsonWriteStr(settingsFlashJson, "ip", ipToString(WiFi.localIP()));
@@ -137,25 +316,29 @@ void wifiEventsLoop()
   }
   if (ev & WIFI_EV_LOST)
   {
-    // Отключились от STA
+    // Отключились от STA. Во время подключения попытки считает checkConnection(), таймер здесь не трогаем
     SerialPrint("i", "WIFI", "Disconnected from STA");
-    // Завершаем задачу проверки сети
-    ts.remove(WIFI_CONN);
-    if (wifiConnecting)
-    { // если у нас ещё не закончились попытки подключения, то перезапускаем задачу
-      Serial.print(".");
-      checkConnection();
-    }
-    else if (!wifiLostAt)
-      wifiLostAt = millis() | 1;
+#if defined(ESP32) && ESP_ARDUINO_VERSION_MAJOR < 3
+    // После отключения с причиной 2 ядро 2.x оставляет состояние "подключено" и само уже не подключается
+    wifi_ap_record_t ap;
+    if (WiFi.status() == WL_CONNECTED && esp_wifi_sta_get_ap_info(&ap) != ESP_OK) WiFiSTAClass::_setStatus(WL_DISCONNECTED);
+#endif
   }
-  if (wifiLostAt && WiFi.status() == WL_CONNECTED)
-    wifiLostAt = 0;
+  // Смотрим на состояние, а не на событие: если роутер отозвал адрес, события об отключении не бывает
+  if (wifiOnline && WiFi.status() != WL_CONNECTED)
+  {
+    wifiOnline = false;
+    wifiUptime = 0;
+    seenAt = millis();
+    if (!wifiConnecting) wifiLostAt = timeMark();  // иначе это мы сами подключаемся к сети из новых настроек
+    wifiLogLost();
+  }
   if (wifiLostAt && millis() - wifiLostAt >= WIFI_LOST_GRACE_MS)
-  { // связь не вернулась, а попытки подключения исчерпаны: переходим в AP
+  { // связь не вернулась сама: пробуем все сети, не вышло - точка доступа
     wifiLostAt = 0;
     sendDebugTraceAndFreeMemory(false);
-    startAPMode();
+    loadNetworks();
+    startRound();
   }
   if (ev & WIFI_EV_SCAN)
   {
@@ -164,6 +347,7 @@ void wifiEventsLoop()
       handleScanResults();
       WiFi.scanDelete(); // Очищаем только при успешном сканировании
     } else {
+      if (retryScan) searchFailed(-1);
       //Serial.println("Empty scan or error");
       //WiFi.scanDelete(); // Принудительная очистка буфера
     }
@@ -186,6 +370,7 @@ void handleScanResults()
   if (numNetworks <= 0)
   {
     SerialPrint("i", "WIFI", "no networks found");
+    if (retryScan) searchFailed(0);
     return;
   }
 
@@ -200,7 +385,7 @@ void handleScanResults()
     {
       if (ssid == _ssidList[i])
       {
-        Serial.printf("Found known network: %s\n", _ssidList[i]);
+        Serial.printf("Found known network: %s\n", ssid.c_str());
         if (connectNumNet < 0)
           connectNumNet = i;
       }
@@ -209,14 +394,26 @@ void handleScanResults()
   }
   sendStringToWs("ssidli", ssidListHeapJson, -1);  
   SerialPrint("i", "WIFI", "Scan Found: " + ssidListHeapJson);
-  if (connectNumNet >= 0 && !isNetworkActive())
+  bool retry = retryScan;
+  retryScan = false;
+  if (connectNumNet >= 0 && !isNetworkActive() && !wifiConnecting && !radioOffAt)
   {
     // ts.remove(WIFI_SCAN);
-    connectToNextNetwork();
+    if (retry) wifiLogScan(numNetworks, true);
+    seenAt = millis();
+    emptySearches = 0;
+    startRound();
   }
+  else if (retry)
+    searchFailed(numNetworks);
   // checkConnection();
   // connectToSTA(_ssidList[connectNumNet], _passwordList[connectNumNet]);
   WiFi.scanDelete();
+}
+
+void wifiSettingsChanged()
+{
+  settingsChangedAt = timeMark();
 }
 
 void WiFiUtilsItit()
@@ -231,20 +428,28 @@ void WiFiUtilsItit()
   WiFi.setSleep(true);
 #endif
   WiFi.mode(WIFI_STA);
-  WiFi.onEvent(WiFiEvent);
-  _ssidList.clear();
-  _passwordList.clear();
-  readNetworks(_ssidList, _passwordList);
+  static bool started = false;
+  if (!started)
+  { // функцию вызывают и после смены сети в настройках, обработчик нужен один
+    started = true;
+    WiFi.onEvent(WiFiEvent);
+    wifiLogStart();
+  }
+  radioOffAt = wifiLostAt = restartDueAt = searchAt = settingsChangedAt = 0;
+  restartRounds = WIFI_RESTART_ROUNDS;
+  provenRefusedRounds = 0;
+  seenAt = millis();
+  retryScan = apWrongPass = longAttempt = false;
+  emptySearches = failedRounds = 0;
+  loadNetworks();
 
-  if (_ssidList.empty() || _passwordList.empty())
+  if (!networksConfigured())
   {
     SerialPrint("E", "WIFI", "No networks configured");
     startAPMode();
     return;
   }
-  currentNetwork = 0;
-  connectionAttempts = 0;
-  connectToNextNetwork();
+  startRound();
 }
 
 void connectToNextNetwork()
@@ -254,17 +459,31 @@ void connectToNextNetwork()
   {
     SerialPrint("i", "WIFI", "All networks tried");
     ts.remove(WIFI_CONN);
+    longAttempt = false;
+    apWrongPass = roundRefused;
+    apPauseAt = millis();
+    if (!provenRefused) provenRefusedRounds = 0;
+    else if (provenRefusedRounds < 255) provenRefusedRounds++;
+    // проверенный пароль на роутере могли сменить: подсказку показываем, но пробуем так же часто
+    jsonWriteInt(errorsHeapJson, "passer", roundRefused || provenRefusedRounds >= WIFI_PROVEN_REFUSED_ROUNDS ? 1 : 0);
+    roundFailed();
     startAPMode();
     return;
   }
 
   wifiConnecting = true;
+  refusals = 0;
+  beginAt = connectionAttempts;
+  wifiLogAttempt();
   // connectionAttempts++;
 
   const char *ssid = _ssidList[currentNetwork].c_str();
   const char *pass = _passwordList[currentNetwork].c_str();
   // Пробуем подключиться к сети
   SerialPrint("i", "WIFI", "Connecting to: " + String(ssid));
+  String lastSsid, lastPass;
+  attemptProven = readLastNetwork(lastSsid, lastPass) && lastSsid == ssid && lastPass == pass;
+  wifiRefused = false;
   WiFi.begin(ssid, pass);
 
 #if defined(ESP32)
@@ -292,29 +511,40 @@ void checkConnection()
           return;
         }
 
-        if (connectionAttempts >= (_ssidList.size() > 1 ? TRIESONE : TRIES))
-        {
+        const String &ssid = _ssidList[currentNetwork], &pass = _passwordList[currentNetwork];
+        bool next = connectionAttempts >= (longAttempt && (currentNetwork == 0 || attemptProven) ? TRIES_LONG : _ssidList.size() > 1 ? TRIESONE : TRIES);
+        if (next)
           SerialPrint("i", "WIFI", "Max attempts reached");
+        // Один отказ ещё не означает неверный пароль, пробуем эту же сеть ещё раз
+        else if (wifiRefused && connectionAttempts - beginAt >= WIFI_REFUSAL_S)
+        {
+          if (refusals < WRONG_PASS_TRIES) refusals++;
+          if (refusals < WRONG_PASS_TRIES || (longAttempt && attemptProven))
+          {
+            SerialPrint("i", "WIFI", "router refused connection, trying again");
+            beginAt = connectionAttempts;
+            wifiRefused = false;
+            WiFi.begin(ssid.c_str(), pass.c_str());
+          }
+          else
+          {
+            next = true;
+            if (attemptProven)
+              provenRefused = true;
+            else
+            {
+              roundRefused = true;
+              SerialPrint("E", "WIFI", "Connection failed, wrong password?");
+            }
+          }
+        }
+
+        if (next)
+        {
+          wifiLogAttemptFailed();
           currentNetwork++;
           connectionAttempts = 0;
           wifiConnecting = false;
-        }
-
-        if (wifiConnecting)
-        {
-#ifdef ESP8266
-          if (WiFi.status() == WL_CONNECT_FAILED || WiFi.status() == WL_WRONG_PASSWORD)
-#else
-          if (WiFi.status() == WL_CONNECT_FAILED)
-#endif
-          {
-            SerialPrint("E", "WIFI", "Connection failed, wrong password?");
-            jsonWriteInt(errorsHeapJson, "passer", 1);
-            currentNetwork++;
-            connectionAttempts = 0;
-          }
-
-          // wifiReconnectTicker.once_ms(WIFI_CHECK_INTERVAL, checkConnection);
         }
 
         if (!wifiConnecting)
@@ -355,7 +585,8 @@ void ScanAsync()
   else
   {
     SerialPrint("i", "WIFI", "start scanning");
-    WiFi.scanNetworks(true, false);
+    if (WiFi.scanNetworks(true, false) != WIFI_SCAN_RUNNING && retryScan)
+      searchFailed(-1);  // поиск не начался, события о его конце не будет
   }
 }
 #elif !defined(WIFI_BACKGROUND) // подключение с ожиданием
@@ -593,6 +824,13 @@ bool startAPMode()
   SerialPrint("i", "WIFI", "AP IP: " + myIP.toString());
   jsonWriteStr(settingsFlashJson, "ip", myIP.toString());
 #endif
+#ifdef WIFI_ASYNC
+  wifiLogAp();
+  retryScan = false;
+  ts.add(WIFI_SCAN, 30 * 1000, [](void *) { apTick(); }, nullptr, true);
+  return true;
+}
+#else
   // Ошибка пароля бывает ложной (например, роутер перезагружается), поэтому поиск сети не прекращаем.
   // Но пробуем реже, а если к точке доступа кто-то подключен, то ещё реже, чтобы не мешать исправить настройки.
   // Ждать бесконечно нельзя: телефон, который сам цепляется к точке доступа, не давал бы плате вернуться в сеть
@@ -605,7 +843,6 @@ bool startAPMode()
         {
           if (wrongPass && millis() - apStart < (getNumAPClients() > 0 ? WRONG_PASS_CLIENT_MS : WRONG_PASS_RETRY_MS))
             return;
-#ifndef WIFI_ASYNC
           std::vector<String> jArray;
           jsonReadArray(settingsFlashJson, "routerssid", jArray);
           for (int8_t i = 0; i < jArray.size(); i++)
@@ -618,14 +855,12 @@ bool startAPMode()
             WiFi.scanDelete();
             routerConnect();
           }
-#else
-          ScanAsync();
-#endif
         },
         nullptr, true);
   }
   return true;
 }
+#endif // WIFI_ASYNC
 #endif // WIFI_BACKGROUND
 
 #if !defined(WIFI_ASYNC) && !defined(WIFI_BACKGROUND)

@@ -557,7 +557,7 @@ async function flash() {
   let inf;
   try {
     await allowed();
-    const r = await http("/update?info");
+    const r = await http("/update?info=1")  /* без "=1" ESP32 параметр не видит */;
     if (r.status == 404) throw new Error("Эта прошивка не принимает файл здесь. Откройте http://" + IOT.host + "/update");
     if (!r.ok) throw new Error("Ошибка " + r.status + ": " + (await r.text()).slice(0, 200));
     inf = await r.json();

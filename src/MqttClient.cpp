@@ -127,7 +127,7 @@ void mqttInit() {
                     }
                 }
             } else {
-#ifndef WIFI_BACKGROUND  // иначе за связью следит wifiLoop()
+#if !defined(WIFI_BACKGROUND) && !defined(WIFI_ASYNC)  // иначе за связью следит wifiLoop() или wifiEventsLoop()
                 SerialPrint("E", F("WIFI"), F("✖ Lost WiFi connection"));
                 ts.remove(WIFI_MQTT_CONNECTION_CHECK);
                 wifiUptime = 0;

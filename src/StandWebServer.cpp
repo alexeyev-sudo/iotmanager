@@ -270,7 +270,7 @@ void standWebServerInit() {
             settingsAccepted();  // плата без сети: подключить её важнее, чем сохранить испорченный файл настроек
             syncSettingsFlashJson();
             HTTP.send(200, F("text/plain"), "ok");
-#ifdef WIFI_BACKGROUND
+#if defined(WIFI_BACKGROUND) || defined(WIFI_ASYNC)
             wifiSettingsChanged();
 #endif
         } else {
@@ -505,7 +505,7 @@ static const char UPDATE_PAGE[] PROGMEM = R"=====(<!DOCTYPE html>
 <script>
 var $=function(i){return document.getElementById(i)},boot=0;
 function say(t){$('s').textContent=t}
-function info(done){var x=new XMLHttpRequest();x.open('GET','/update?info');x.timeout=5000;
+function info(done){var x=new XMLHttpRequest();x.open('GET','/update?info=1');x.timeout=5000;
 x.onload=function(){var r=null;if(x.status==200){r=JSON.parse(x.responseText);r.boot=Date.now()/1000-r.up;$('w').hidden=r.net;$('i').textContent='Плата '+r.board+', прошивка собрана '+r.build+(r.safe?'. Несколько запусков подряд закончились сбоем, поэтому конфигурация и сценарий сейчас не работают':'')}done(r)};
 x.onerror=x.ontimeout=function(){done(null)};x.send()}
 function wait(n){info(function(r){
@@ -531,7 +531,8 @@ void handleUpdatePage() {
         HTTP.send_P(200, PSTR("text/html; charset=utf-8"), UPDATE_PAGE);
         return;
     }
-    // сведения для этой страницы и для программы UpdateDevices.py
+    // сведения для этой страницы и для программы UpdateDevices.py. Спрашивать нужно info=1: у ESP32 веб-сервер
+    // отбрасывает параметр без значения
     String json = F("{\"board\":\"");
     json += F(FIRMWARE_NAME);
     json += F("\",\"id\":\"");
@@ -798,7 +799,7 @@ void handleFileUpload() {
         if (!uploadDirect && !replaceFile(uploadPath, upload.totalSize)) uploadError = F("WRITE FAILED");
         // иначе при переходе на летнее время в файл записались бы прежние настройки из памяти
         else if (uploadPath == F("/settings.json") && reloadSettings()) {
-#ifdef WIFI_BACKGROUND
+#if defined(WIFI_BACKGROUND) || defined(WIFI_ASYNC)
             wifiSettingsChanged();
 #endif
         }

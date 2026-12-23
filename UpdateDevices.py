@@ -371,7 +371,8 @@ class Device:
         self.login, self.info = None, None
         for login in [None] + self.logins:
             self.login = login
-            code, body = self.ask("GET", "/update?info", timeout=8, tries=tries)
+            # именно info=1: у ESP32 веб-сервер отбрасывает параметр без значения и отдаёт вместо сведений страницу
+            code, body = self.ask("GET", "/update?info=1", timeout=8, tries=tries)
             if code != 401:
                 break
             if "IoT Manager" not in self.realm:
@@ -670,6 +671,10 @@ class Update:
         say("  Копирую файлы с устройства...", end=" ")
         files = {}
         for name, size in self.device.list().items():
+            # Новая прошивка файлы не стирает, а интерфейс есть в проекте. При слабом сигнале эти 200 КБ читались
+            # дольше всего остального, и обновление останавливалось, не начавшись
+            if self.was_new and is_web_file(name):
+                continue
             # журналы графиков устройство удаляет само, файл мог пропасть между списком и чтением: обновление из-за этого не останавливаем
             data = self.fetch(name, size, strict and not name.startswith("/lg/"))
             if data is None:

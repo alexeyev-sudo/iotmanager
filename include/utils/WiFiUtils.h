@@ -10,6 +10,9 @@ uint8_t getNumAPClients();
 bool startAPMode();
 // сети из настроек; недостающий пароль считается пустым (открытая сеть)
 void readNetworks(std::vector<String> &ssids, std::vector<String> &passwords);
+// последняя сеть, к которой плата подключилась. false - ещё не подключалась
+bool readLastNetwork(String &ssid, String &password);
+void writeLastNetwork(const String &ssid, const String &password);
 #if defined(WIFI_BACKGROUND)
 void wifiInit();
 void wifiLoop();
@@ -23,6 +26,7 @@ boolean RouterFind(std::vector<String> jArray);
 #else
 void handleScanResults();
 void WiFiUtilsItit();
+void wifiSettingsChanged();  // вызвать после изменения настроек, если плата не в сети
 void wifiEventsLoop();  // события Wi-Fi, отмеченные обработчиком, обрабатываются здесь, из loop()
 void connectToNextNetwork();
 void checkConnection();
