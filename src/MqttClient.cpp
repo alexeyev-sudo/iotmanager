@@ -211,7 +211,7 @@ boolean mqttConnect() {
     SerialPrint("i", "MQTT", F("connection started"));
     MqttHeapTrace trace;
 
-    SerialPrint("i", "MQTT", "broker " + mqttServer + ":" + String(mqttPort, DEC));
+    SerialPrint("i", "MQTT", "broker " + hideServer(mqttServer) + ":" + String(mqttPort, DEC));
     SerialPrint("i", "MQTT", "topic " + mqttRootDevice);
 
     // setLedStatus(LED_FAST);
@@ -284,6 +284,14 @@ boolean mqttConnect() {
             handleMqttStatus(true);
             //   setLedStatus(LED_OFF);
             mqttSubscribe();
+            // Брокер хранит в /state сообщение offline, которое сам отправил при обрыве. Без ответного online сервер и
+            // приложение считали бы плату пропавшей и после её возвращения. У HOMEd для этого свой топик
+            if (!HOMEdDiscovery) {
+                String state = F("{\"status\":\"online\",\"name\":");
+                jsonAppendString(state, jsonReadStr(settingsFlashJson, F("name")));
+                state += '}';
+                publish(mqttRootDevice + F("/state"), state, true);
+            }
             trace.step(F("подписки"));
             res = true;
         } else {

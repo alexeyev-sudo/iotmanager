@@ -52,14 +52,14 @@ class TelegramLT : public IoTItem {
     String _prevMsg = "";
     String _token;   // ключ клиента для моста
     String _chatID;  // не используется мостом, оставлен для совместимости
-    unsigned long _minInterval = 10000;  // минимальный интервал между отправками, мс
+    unsigned long _minInterval = 3000;  // минимальный интервал между отправками, мс
 
     // Сообщения ждут отправки в очереди. Тревога должна приходить, пока её не выключат, поэтому, кроме паузы _minInterval, ограничений здесь нет.
     // Одинаковые сообщения в очередь второй раз не попадают, поэтому сценарий, который шлёт одно и то же часто,
     // очередь не забьёт
     static const uint8_t QUEUE_MAX = 5;
-    static const uint8_t TRIES_MAX = 4;
-    static const unsigned long PAUSE_RETRY = 10000UL;       // после неудачи
+    static const unsigned long PAUSE_RETRY = 10000UL;       // первая пауза после неудачи
+    static const unsigned long PAUSE_REFUSED = 180000UL;    // мост отказал (ключ, нет чатов): частые повторы не помогут
     static const unsigned long PAUSE_NO_SERVER = 60000UL;   // сервер недоступен: каждая попытка останавливает цикл до 3 с, пауза растёт до минуты
     static const unsigned long LOG_PAUSE = 3600000UL;       // в системный журнал не чаще раза в час
     std::vector<String> _queue;
@@ -75,7 +75,7 @@ class TelegramLT : public IoTItem {
     TelegramLT(String parameters) : IoTItem(parameters) {
         jsonRead(parameters, "token", _token);
         jsonRead(parameters, "chatID", _chatID);
-        int sec = 10;
+        int sec = 3;
         jsonRead(parameters, "interval", sec);
         if (sec < 0) sec = 0;
         _minInterval = (unsigned long)sec * 1000UL;
@@ -96,7 +96,8 @@ class TelegramLT : public IoTItem {
         trySend();
     }
 
-    // 1 - сервер подтвердил доставку, 0 - сервер ответил ошибкой, -1 - сервер недоступен или временно не принимает
+    // 1 - мост принял сообщение и доставит его сам, 0 - отказал, -1 - сервер недоступен или временно не принимает,
+    // -2 - отказал именно этому сообщению
     int postMsg(const String &msg) {
         String url = tgltUrl(_reason);
         if (url == "") {
@@ -116,7 +117,7 @@ class TelegramLT : public IoTItem {
         SerialPrint("<-", F("Telegram"), "chat ID: " + _chatID + ", msg: " + msg);
         SerialPrint("->", F("Telegram"), "chat ID: " + _chatID + F(", server: ") + httpResponseCode);
 
-        bool ok = strstr(payload.c_str(), "{\"ok\":true") != nullptr;
+        bool ok = httpResponseCode == 200 && strstr(payload.c_str(), "{\"ok\":true") != nullptr;
         if (ok)
             _prevMsg = msg;  // запоминаем только доставленное, иначе повтор после сбоя блокируется
         else
@@ -129,9 +130,8 @@ class TelegramLT : public IoTItem {
             _reason += ' ';
             _reason += payload.substring(0, 80);
         }
-        // Ответа не дождались, но запрос сервер получил, и сообщение могло дойти. Повторять его без конца нельзя
-        if (httpResponseCode == 429 || httpResponseCode >= 500) return -1;  // отказ временный, сообщение не выбрасываем
-        return httpResponseCode > 0 || httpResponseCode == HTTPC_ERROR_READ_TIMEOUT ? 0 : -1;
+        if (httpResponseCode == 400 || httpResponseCode == 413) return -2;
+        return httpResponseCode > 400 && httpResponseCode < 500 && httpResponseCode != 429 ? 0 : -1;
     }
 
     void trySend() {
@@ -141,29 +141,29 @@ class TelegramLT : public IoTItem {
         _lastTry = millis();
         if (!_lastTry) _lastTry = 1;
         int res = postMsg(_queue[0]);
-        note(res == 1);
+        note(res);
         if (res == 1) {
             _tries = 0;
             _wait = 0;
             _fullLogged = false;
         } else {
+            // Недоставленное сообщение ждёт в очереди, сколько понадобится
             if (_tries < 255) _tries++;
-            if (res < 0) {  // до сервера не достучались: сообщение ждёт в очереди, сколько понадобится
-                _wait = _tries > 3 ? PAUSE_NO_SERVER : PAUSE_RETRY << (_tries - 1);
-                return;
-            }
-            _wait = PAUSE_RETRY;
-            if (_tries < TRIES_MAX) return;
-            SerialPrint("E", F("Telegram"), String(F("сообщение не доставлено: ")) + _queue[0]);
+            if (res >= 0) _wait = PAUSE_REFUSED;
+            else _wait = _tries > 3 ? PAUSE_NO_SERVER : PAUSE_RETRY << (_tries - 1);
+            if (res != -2) return;
+            SerialPrint("E", F("Telegram"), String(F("мост не принял это сообщение: ")) + _queue[0]);
             _tries = 0;
+            _wait = PAUSE_REFUSED;
         }
         _queue.erase(_queue.begin());
     }
 
-    // В системном журнале видно, что тревоги не доходили, почему и как долго. Одна неудача ещё не повод для записи
-    void note(bool ok) {
+    // В системном журнале видно, что тревоги не доходили, почему и как долго. Одна неудача связи ещё не повод для записи,
+    // а отказ моста пишем сразу
+    void note(int res) {
         unsigned long now = millis();
-        if (ok) {
+        if (res == 1) {
             if (_failLogged) sysLog(String(F("Telegram: сообщения снова уходят. Не уходили ")) + prettyMillis(now - _failAt));
             _failing = _failLogged = false;
             return;
@@ -171,7 +171,7 @@ class TelegramLT : public IoTItem {
         if (!_failing) {
             _failing = true;
             _failAt = now;
-            return;
+            if (res == -1) return;
         }
         if (_failLogged || (_logAt && now - _logAt < LOG_PAUSE)) return;
         _failLogged = true;
