@@ -1,5 +1,8 @@
 #include "Global.h"
 #include "classes/IoTItem.h"
+#include "utils/ServerAddr.h"
+#include "utils/SysLog.h"
+#include "utils/TimeUtils.h"
 
 // Адрес собственного моста уведомлений (служба tgrelay на сервере).
 // Поле «token» модуля теперь содержит КЛЮЧ клиента, выданный ботом-администратором,
@@ -26,21 +29,21 @@ static String tgltUrlEncode(const String &s) {
     return out;
 }
 
-// Имя сервера из TGLT_RELAY_URL проверяем с коротким ожиданием. Если интернета нет, DNS без этого ждал бы
-// до 10 с, и всё это время плата ничего бы не делала. Успешный ответ DNS запоминается, и HTTPClient его не ждёт
-static bool tgltServerFound() {
-#ifdef ESP8266
-    String url(TGLT_RELAY_URL);
+// Заменяет в TGLT_RELAY_URL имя сервера на адрес. Имя ищем сами с коротким ожиданием: если интернета нет, DNS ждал бы
+// до 10 с, и всё это время плата ничего бы не делала. Если DNS не ответил, годится прошлый адрес, см. ServerAddr.h.
+// Пустая строка - адрес неизвестен
+static String tgltUrl(String &note) {
+    String url(F(TGLT_RELAY_URL));
+#if defined(ESP8266) || defined(ESP32)
     int from = url.indexOf(F("://"));
     from = from < 0 ? 0 : from + 3;
-    int to = url.indexOf('/', from);
-    String host = url.substring(from, to < 0 ? url.length() : to);
-    int colon = host.indexOf(':');
-    if (colon >= 0) host.remove(colon);
+    int to = from;
+    while (to < (int)url.length() && url[to] != ':' && url[to] != '/') to++;
     IPAddress ip;
-    return WiFi.hostByName(host.c_str(), ip, 2000) == 1;
+    if (!findServer(url.substring(from, to), ip, 2000, note)) return "";
+    return url.substring(0, from) + ip.toString() + url.substring(to);
 #else
-    return true;
+    return url;
 #endif
 }
 
@@ -51,17 +54,23 @@ class TelegramLT : public IoTItem {
     String _chatID;  // не используется мостом, оставлен для совместимости
     unsigned long _minInterval = 10000;  // минимальный интервал между отправками, мс
 
-    // Сообщения ждут отправки в очереди. Раньше второе сообщение за 10 с молча выбрасывалось, и тревога могла пропасть.
+    // Сообщения ждут отправки в очереди. Тревога должна приходить, пока её не выключат, поэтому, кроме паузы _minInterval, ограничений здесь нет.
     // Одинаковые сообщения в очередь второй раз не попадают, поэтому сценарий, который шлёт одно и то же часто,
     // очередь не забьёт
     static const uint8_t QUEUE_MAX = 5;
     static const uint8_t TRIES_MAX = 4;
-    static const unsigned long PAUSE_NO_SERVER = 300000UL;  // сервер недоступен: следующая попытка через 5 минут
+    static const unsigned long PAUSE_RETRY = 10000UL;       // после неудачи
+    static const unsigned long PAUSE_NO_SERVER = 60000UL;   // сервер недоступен: каждая попытка останавливает цикл до 3 с, пауза растёт до минуты
+    static const unsigned long LOG_PAUSE = 3600000UL;       // в системный журнал не чаще раза в час
     std::vector<String> _queue;
     uint8_t _tries = 0;            // сколько раз пробовали отправить первое сообщение очереди
     unsigned long _lastTry = 0;
     unsigned long _wait = 0;       // сколько ждать после _lastTry до следующей попытки
     bool _fullLogged = false;
+    bool _failing = false;         // сообщения сейчас не уходят
+    bool _failLogged = false;      // об этом есть запись в системном журнале
+    unsigned long _failAt = 0, _logAt = 0;
+    String _reason;                // почему не ушло последнее
 
     TelegramLT(String parameters) : IoTItem(parameters) {
         jsonRead(parameters, "token", _token);
@@ -77,25 +86,28 @@ class TelegramLT : public IoTItem {
         for (auto &m : _queue)
             if (m == msg) return;  // уже ждёт отправки
         if (_queue.size() >= QUEUE_MAX) {
-            if (!_fullLogged) SerialPrint("E", F("Telegram"), String(F("очередь заполнена, сообщение не отправлено: ")) + msg);
+            // свежая тревога важнее старой
+            if (!_fullLogged) SerialPrint("E", F("Telegram"), String(F("очередь заполнена, не отправлено: ")) + _queue[0]);
             _fullLogged = true;
-            return;
+            _queue.erase(_queue.begin());
+            _tries = 0;
         }
-        _fullLogged = false;
         _queue.push_back(msg);
         trySend();
     }
 
-    // 1 - сервер подтвердил доставку, 0 - сервер ответил ошибкой, -1 - сервер недоступен
+    // 1 - сервер подтвердил доставку, 0 - сервер ответил ошибкой, -1 - сервер недоступен или временно не принимает
     int postMsg(const String &msg) {
-        if (!tgltServerFound()) {
-            SerialPrint("E", F("Telegram"), F("сервер не найден (нет интернета?)"));
+        String url = tgltUrl(_reason);
+        if (url == "") {
+            SerialPrint("E", F("Telegram"), _reason);
             return -1;
         }
+        if (_reason != "") SerialPrint("i", F("Telegram"), _reason);
         WiFiClient client;
         HTTPClient http;
         http.setTimeout(3000);  // соединение и ожидание ответа: дольше плата стоять не должна
-        http.begin(client, TGLT_RELAY_URL);
+        http.begin(client, url);
         http.addHeader(F("Content-Type"), F("application/x-www-form-urlencoded"));
         String httpRequestData = String(F("url=https://api.telegram.org/bot")) + _token + F("/sendmessage?chat_id=") + _chatID + "&text=" + tgltUrlEncode(msg);
         int httpResponseCode = http.POST(httpRequestData);
@@ -111,7 +123,15 @@ class TelegramLT : public IoTItem {
             Serial.printf_P(PSTR("Telegram error, msg from server: %s\n"), payload.c_str());
         value.valD = ok ? 1 : 0;
         regEvent(value.valD, payload);
-        return ok ? 1 : (httpResponseCode > 0 ? 0 : -1);
+        if (ok) return 1;
+        _reason = String(F("ответ сервера ")) + httpResponseCode;
+        if (httpResponseCode > 0) {
+            _reason += ' ';
+            _reason += payload.substring(0, 80);
+        }
+        // Ответа не дождались, но запрос сервер получил, и сообщение могло дойти. Повторять его без конца нельзя
+        if (httpResponseCode == 429 || httpResponseCode >= 500) return -1;  // отказ временный, сообщение не выбрасываем
+        return httpResponseCode > 0 || httpResponseCode == HTTPC_ERROR_READ_TIMEOUT ? 0 : -1;
     }
 
     void trySend() {
@@ -121,17 +141,42 @@ class TelegramLT : public IoTItem {
         _lastTry = millis();
         if (!_lastTry) _lastTry = 1;
         int res = postMsg(_queue[0]);
+        note(res == 1);
         if (res == 1) {
             _tries = 0;
             _wait = 0;
+            _fullLogged = false;
         } else {
-            _tries++;
-            _wait = res < 0 ? PAUSE_NO_SERVER : 30000UL * _tries;
+            if (_tries < 255) _tries++;
+            if (res < 0) {  // до сервера не достучались: сообщение ждёт в очереди, сколько понадобится
+                _wait = _tries > 3 ? PAUSE_NO_SERVER : PAUSE_RETRY << (_tries - 1);
+                return;
+            }
+            _wait = PAUSE_RETRY;
             if (_tries < TRIES_MAX) return;
-            SerialPrint("E", F("Telegram"), String(F("message not delivered: ")) + _queue[0]);
+            SerialPrint("E", F("Telegram"), String(F("сообщение не доставлено: ")) + _queue[0]);
             _tries = 0;
         }
         _queue.erase(_queue.begin());
+    }
+
+    // В системном журнале видно, что тревоги не доходили, почему и как долго. Одна неудача ещё не повод для записи
+    void note(bool ok) {
+        unsigned long now = millis();
+        if (ok) {
+            if (_failLogged) sysLog(String(F("Telegram: сообщения снова уходят. Не уходили ")) + prettyMillis(now - _failAt));
+            _failing = _failLogged = false;
+            return;
+        }
+        if (!_failing) {
+            _failing = true;
+            _failAt = now;
+            return;
+        }
+        if (_failLogged || (_logAt && now - _logAt < LOG_PAUSE)) return;
+        _failLogged = true;
+        _logAt = now ? now : 1;
+        sysLog(String(F("Telegram: сообщения не уходят, ")) + _reason);
     }
 
     void loop() {

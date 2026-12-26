@@ -1,4 +1,5 @@
 #include "MqttClient.h"
+#include "utils/ServerAddr.h"
 #include "classes/IoTDiscovery.h"
 #include "utils/LoopStat.h"
 #include "utils/SysLog.h"
@@ -219,23 +220,15 @@ boolean mqttConnect() {
     // Адрес сервера ищем сами, а не внутри библиотеки: так в журнале видно, нашлось ли имя и сколько это заняло
     SerialPrint("i", F("MQTT"), "Wi-Fi " + String(WiFi.RSSI()) + " dBm, DNS " + WiFi.dnsIP().toString());
     IPAddress brokerIP;
-    if (!brokerIP.fromString(mqttServer)) {
-        unsigned long started = millis();
-#ifdef ESP8266
-        bool found = WiFi.hostByName(mqttServer.c_str(), brokerIP, 3500);  // столько же ждала библиотека
-#else
-        bool found = WiFi.hostByName(mqttServer.c_str(), brokerIP);
-#endif
-        uint32_t raw = brokerIP;
-        if (!found || raw == 0 || raw == 0xFFFFFFFF) {
-            SerialPrint("E", F("MQTT"), "✖ DNS: адрес сервера по имени не найден, " + String(millis() - started) + " мс");
-            mqttIncreasePause();
-            handleMqttStatus(true, -2);
-            return res;
-        }
-        SerialPrint("i", F("MQTT"), "DNS: " + brokerIP.toString() + ", " + String(millis() - started) + " мс");
-        trace.step(F("DNS"));
+    String note;
+    bool found = findServer(mqttServer, brokerIP, 3500, note);  // столько же ждала библиотека
+    if (note != "") SerialPrint(found ? "i" : "E", F("MQTT"), note);
+    if (!found) {
+        mqttIncreasePause();
+        handleMqttStatus(true, -2);
+        return res;
     }
+    trace.step(F("DNS"));
     mqtt.setServer(brokerIP, mqttPort);
 #else
     mqtt.setServer(mqttServer.c_str(), mqttPort);
